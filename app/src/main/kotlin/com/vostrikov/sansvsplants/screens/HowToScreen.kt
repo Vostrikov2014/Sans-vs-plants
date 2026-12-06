@@ -61,23 +61,32 @@ class HowToScreen(game: SansGame) : BaseScreen(game) {
         font.draw(batch, "HOW TO PLAY", viewWidth * 0.5f, 24f, 3.0f, color, PixelFont.Align.CENTER, shadow = 2f)
 
         val left = 14f
-        val textLeft = left + 34f
+        val iconWidth = 30f
+        val textLeft = left + iconWidth + 4f
         val maxWidth = viewWidth - textLeft - 14f
         var y = 78f
         for ((index, row) in rows.withIndex()) {
             val region = atlas.region(row.art)
             val height = 26f
-            val scale = height / region.regionHeight
+            // Fit the icon inside the box on both axes: a bone is much wider than it is
+            // tall, so scaling it by height alone threw it off the left edge of the page.
+            val scale = minOf(height / region.regionHeight, iconWidth / region.regionWidth)
             val width = region.regionWidth * scale
+            val drawnHeight = region.regionHeight * scale
             batch.color = row.tint
-            batch.draw(region, textLeft - 34f + (30f - width) * 0.5f, y, width, height)
-            batch.color = Color.WHITE
+            batch.draw(
+                region,
+                left + (iconWidth - width) * 0.5f,
+                y + (height - drawnHeight) * 0.5f,
+                width,
+                drawnHeight,
+            )
 
-            val lines = wrap(font, row.text, maxWidth, 1.45f)
-            batch.color = if (index % 2 == 0) COLOR_TEXT else COLOR_TEXT_SOFT
+            val lines = wrap(font, row.text, maxWidth, TEXT_PIXEL)
+            val textColor = if (index % 2 == 0) COLOR_TEXT else COLOR_TEXT_SOFT
             var lineY = y + 2f
             for (line in lines) {
-                font.draw(batch, line, textLeft, lineY, 1.45f, batch.color, shadow = 1f)
+                font.draw(batch, line, textLeft, lineY, TEXT_PIXEL, textColor, shadow = 1f)
                 lineY += 12f
             }
             batch.color = Color.WHITE
@@ -113,6 +122,7 @@ class HowToScreen(game: SansGame) : BaseScreen(game) {
     }
 
     companion object {
+        private const val TEXT_PIXEL = 1.45f
         private val COLOR_TEXT = Color(0.95f, 0.97f, 1f, 1f)
         private val COLOR_TEXT_SOFT = Color(0.83f, 0.87f, 0.96f, 1f)
     }

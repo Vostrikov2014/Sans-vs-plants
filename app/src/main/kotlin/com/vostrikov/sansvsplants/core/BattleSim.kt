@@ -593,6 +593,10 @@ class BattleSim(
             // Spikes and lunging bodies hurt on contact, seeds hurt on contact.
             if (player.alive && hypot(b.x - player.x, b.y - player.y) < b.radius + player.cfgRadius()) {
                 damagePlayer()
+                // A fatal hit empties the bullet list from inside damagePlayer, which
+                // invalidates this iterator: touching it again throws
+                // ConcurrentModificationException and kills the render thread.
+                if (!player.alive) return
                 if (!b.stationary) {
                     iterator.remove()
                     continue

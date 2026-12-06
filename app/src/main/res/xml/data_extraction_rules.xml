@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12 (API 31) and newer: this file replaces backup_rules.xml, so both
+  extraction paths are listed explicitly. Same rule as before and for the same
+  reason — the shared-preferences file with the records and the settings is the
+  only data worth moving to another device.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

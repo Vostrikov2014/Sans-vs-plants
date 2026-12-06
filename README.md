@@ -7,7 +7,7 @@
 - **Жанр:** bullet-dodge / boss rush, портретная ориентация, одна рука.
 - **minSdk:** 26 (Android 8.0), **targetSdk / compileSdk:** 36.
 - **ABI:** `arm64-v8a`, `armeabi-v7a`, `x86_64` (эмулятор).
-- **Размер APK (release):** ~2,6 МБ, из них ~2,1 МБ — нативные библиотеки libGDX.
+- **Размер APK (release):** 1 000 971 байт (~1,0 МБ) на диске, 52 записи. Внутри: `classes.dex` 876 948 байт и три `libgdx.so` (arm64-v8a 163 888, armeabi-v7a 160 140, x86_64 193 008) — 517 036 байт в несжатом виде.
 - **Лицензионная чистота:** механика вдохновлена Undertale, но спрайты, мелодии и паттерны атак — оригинальные, написанные в этом проекте. Никаких ресурсов из Undertale.
 
 ---
@@ -159,11 +159,13 @@ SansGame.kt / SansGameActivity.kt  — корень сервисов и точк
 
 `submitRun(score, wave, kills, combo)` возвращает `true` только при новом рекорде по очкам; остальные показатели обновляются по принципу «не уменьшать». Флаг `tutorial_seen` используется в первый запуск: `FIGHT` из меню сначала открывает «HOW TO PLAY», оттуда же можно сразу начать бой.
 
+Единственный сохраняемый файл игры — XML `SharedPreferences`, поэтому в `res/xml/` лежат два правила извлечения: `backup_rules.xml` (Android 11 и ниже, `<full-backup-content>` с одним `include domain="sharedpref"`) и `data_extraction_rules.xml` (Android 12+, `cloud-backup` и `device-transfer` с тем же `include`). Рекорды и переключатели звука уезжают в облако/на новый телефон, кэш и рабочие файлы libGDX — нет.
+
 ## 6. Сборка и запуск
 
 ```bash
 ./gradlew assembleDebug          # отладочный APK (.debug-суффикс applicationId)
-./gradlew testDebugUnitTest      # 61 юнит-тест симуляции
+./gradlew testDebugUnitTest      # 62 юнит-теста симуляции
 ./gradlew lint                   # статический анализ
 ./gradlew installDebug           # на подключённое устройство/эмулятор
 ./gradlew assembleRelease        # release: R8 + подпись, если задан keystore
@@ -189,6 +191,31 @@ keyPassword=…
 
 `SANS_KEYSTORE`, `SANS_KEYSTORE_PASSWORD`, `SANS_KEY_ALIAS`, `SANS_KEY_PASSWORD` — те же значения для CI. Если keystore не задан, release собирается не подписанным.
 
+### Смоук-тест на эмуляторе
+
+Каждый релизный APK проверяется на устройстве, а не только в юнит-тестах — именно так были найдены `ConcurrentModificationException` в петле снарядов и моно-`AudioDevice` при стерео-микшере. Последовательность, воспроизводимая одной командой:
+
+```bash
+$ANDROID_SDK_ROOT/emulator/emulator -avd <avd> -no-window -no-audio -no-boot-anim \
+    -gpu swiftshader_indirect -read-only &            # держать в отдельной сессии
+$ANDROID_SDK_ROOT/platform-tools/adb wait-for-device  # только adb из SDK: системный
+                                                     # adb 36.x не договаривается с
+                                                     # platform-tools 37.x
+SDK=$ANDROID_SDK_ROOT/platform-tools
+$SDK/adb install -r apk/sans-vs-plants-*-release.apk
+$SDK/adb logcat -c
+$SDK/adb shell am start -n com.vostrikov.sansvsplants/.SansGameActivity
+$SDK/adb shell input tap 450 1520                    # FIGHT (координаты — под 1080×2400)
+$SDK/adb shell screencap -p /sdcard/shot.png && $SDK/adb pull /sdcard/shot.png
+$SDK/adb logcat -d -b crash                          # пустой буфер = падения нет
+```
+
+Проверено на API 37 / x86_64 / 1080×2400 @420dpi: старт без падений (`libgdx.so` грузится из APK), титульный экран, «HOW TO PLAY», бой с HUD и семенами, бросок кости и числа урона, `MODE` → синий режим, `SKULL` → череп с лучом, первое попадание → «LAST BREATH», второе → экран результатов, `RETRY`, BACK → меню, сохранение рекордов между запусками. Знак `V1.0.7` в меню берётся из `BuildConfig`, а `apksigner verify` подтверждает подпись отдельной строкой в выводе `build-apk.sh`. Манифест с правилами резервного копирования устанавливается на API 37 без ошибок, `dumpsys package` показывает флаги `ALLOW_BACKUP KILL_AFTER_RESTORE`; сам раунд-трип бэкапа на эмуляторе проверить нельзя — на google_apis_playstore-образе `bmgr backupnow` отвечает «Backup is not allowed», это ограничение образа, а не игры.
+
+### Линтер
+
+`./gradlew lintDebug` — 0 ошибок, 5 предупреждений, и все пять информационные: `OldTargetApi` (targetSdk 36, тогда как на машине установлен platform `android-37.0`) и четыре `NewerVersionAvailable`/`AndroidGradlePluginVersion` (AGP 9.5.3, Kotlin 2.5.0, JUnit 6.1). Переезд на API 37 и AGP 9.x — осознанно отложенная задача: она требует миграции DSL и проверки поведенческих изменений Android 17, а текущие версии зафиксированы в `libs.versions.toml` и полностью собираются. Преднамеренные подавления видны в манифесте: `tools:ignore="DiscouragedApi,LockedOrientationActivity,NonResizeableActivity"` у активности (портретная игра) и `tools:ignore="UnusedAttribute"` у `<application>`.
+
 ### APK и автоувеличение версии
 
 Единственный источник версии — `version.properties` (`versionCode`, `versionName`). Скрипт `./build-apk.sh` поднимает версию перед каждой сборкой и складывает готовый файл в `apk/`:
@@ -201,11 +228,11 @@ keyPassword=…
 
 ## 7. Тесты
 
-`app/src/test/kotlin/.../core/` — 61 тест, JVM, без устройства. Общая сборка в `TestSupport.kt`: фиксированный шаг 1/60 с, seed`0x5EEDBEEF`, `freeze()` для неподвижной цели, `withStableBoard()` против самозачистки волны, `Recorder` собирает события **до и после** каждого `update()` (кадр freeze-попадения сбрасывает очередь).
+`app/src/test/kotlin/.../core/` — 62 теста, JVM, без устройства. Общая сборка в `TestSupport.kt`: фиксированный шаг 1/60 с, seed`0x5EEDBEEF`, `freeze()` для неподвижной цели, `withStableBoard()` против самозачистки волны, `Recorder` собирает события **до и после** каждого `update()` (кадр freeze-попадения сбрасывает очередь).
 
 | Файл | Что проверяет |
 |---|---|
-| `LastBreathRuleTest` (6) | первое попадание не убивает и усиливает, mercy-окно, смерть со второго, остановка боя после смерти |
+| `LastBreathRuleTest` (7) | первое попадание не убивает и усиливает, mercy-окно, смерть со второго, остановка боя после смерти, смертельный снаряд не ломает итератор по списку снарядов |
 | `BoneWeaponTest` (6) | возврат кости и два прохода урона, кулдаун и сгорание интента, синяя кость по неподвижной цели ×2.6 + стан, отсутствие бонуса по атакующей, возврат Attention, автоприцел |
 | `CombatModeTest` (8) | гейт по шкале, цена входа, дренаж до нуля, выход по `MODE`, отсутствие автовключения в last breath, бластер только в синем, клампинг по полю |
 | `BlasterTest` (9) | цена призыва, порядок CHARGE→FIRE→FADE, одиночный cue, урон луча 26 и один раз в цель, сбитие снарядов, лимит черепов, нехватка Attention, урон боссу, вторая фаза босса |
@@ -220,6 +247,7 @@ keyPassword=…
 - Музыка — 44.1 кГц стерео, синтез в реальном времени, без сжатия: паттерны короткие, зато старт мгновенный.
 - Нет сохранённого прогресса «среди забега»: смерть начинает волну заново, это осознанно для режима «одна душа».
 - Вибро-отклик и геймпады не подключены.
+- На эмуляторе injected-клавиши (`adb shell input keyevent`) могут вызвать soft-клавиатуру: libGDX объявляет свой `SurfaceView` текстовым редактором, чтобы работал `Gdx.input.getTextInput`. На телефоне с сенсорным управлением эффект не проявляется, а отключить его можно одной кнопкой назад.
 - Переход между экранами освобождает старый явно (`SansGame.goTo`); общий атлас и шрифт живут в `SansGame` и пересоздаются только вместе с игрой.
 
 ## 9. Структура репозитория
@@ -233,7 +261,8 @@ app/src/main/kotlin/com/vostrikov/sansvsplants/
   ui/        TouchControls Hud UiRect
   screens/   BaseScreen TitleScreen HowToScreen BattleScreen
   platform/  GdxProgressStore
-app/src/main/res/            adaptive icon, тема, строки
+app/src/main/res/            adaptive icon (mipmap-anydpi), тема, строки,
+                             xml/backup_rules.xml + xml/data_extraction_rules.xml
 app/src/test/kotlin/…/core/  тесты симуляции
 gradle/libs.versions.toml    версии зависимостей
 version.properties           версия сборки

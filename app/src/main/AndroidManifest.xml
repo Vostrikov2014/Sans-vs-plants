@@ -16,7 +16,8 @@
 
     <application
         android:allowBackup="true"
-        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:hasCode="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -33,7 +34,12 @@
             android:resizeableActivity="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SansVsPlants"
-            android:windowSoftInputMode="stateHidden|adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity,NonResizeableActivity">
+            <!-- Ignored on purpose: the whole arena, the HUD and the touch controls are
+                 laid out for a tall screen, so the fight would be unplayable sideways.
+                 Android 16+ may override this in some modes, which the renderer survives
+                 because the viewport is recomputed in onResize, not assumed. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

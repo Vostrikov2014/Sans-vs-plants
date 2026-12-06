@@ -373,6 +373,9 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         batch.begin()
         color.set(COLOR_BLACK)
         color.a = 0.66f
+        // The assignment is not optional: without it the batch keeps its white tint and
+        // the "pixel" region turns the overlay into a blank white page.
+        batch.color = color
         batch.draw(atlas.region(Art.PIXEL), 0f, 0f, viewWidth, viewHeight)
         batch.color = Color.WHITE
 

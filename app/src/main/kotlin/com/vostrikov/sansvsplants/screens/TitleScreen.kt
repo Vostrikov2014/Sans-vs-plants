@@ -35,7 +35,9 @@ class TitleScreen(game: SansGame) : BaseScreen(game) {
         backdrop.resize(viewWidth, viewHeight)
         val width = 224f
         val x = (viewWidth - width) * 0.5f
-        var y = viewHeight * 0.50f
+        // The menu lives below the cast, not on top of it: at 0.50 the FIGHT button
+        // used to sit straight over the Flower King's face.
+        var y = viewHeight * 0.60f
         buttons.clear()
 
         fightButton = Button(UiRect(x, y, width, 54f), "FIGHT", pixel = 2.8f) {
@@ -85,7 +87,7 @@ class TitleScreen(game: SansGame) : BaseScreen(game) {
     // --- the cast ------------------------------------------------------------
 
     private fun drawCast() {
-        val groundY = viewHeight * 0.70f
+        val groundY = viewHeight * 0.55f
 
         // Sans, idle, breathing; his eye lights up every few seconds.
         val sansScale = 5.2f

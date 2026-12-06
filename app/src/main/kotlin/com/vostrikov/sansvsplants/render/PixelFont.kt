@@ -80,6 +80,14 @@ class PixelFont : Disposable {
         alpha: Float = 1f,
     ) {
         if (text.isEmpty() || glyphs.isEmpty()) return
+        // Read the components before touching the batch: callers sometimes hand over
+        // the SpriteBatch's own live color object (batch.color), and every batch.color
+        // assignment below would rewrite it mid-draw, so a multi-line block would lose
+        // 40% of its alpha on every following line and sink into the background.
+        val r = color.r
+        val g = color.g
+        val b = color.b
+        val a = color.a
         val startX = when (align) {
             Align.LEFT -> x
             Align.CENTER -> x - width(text, pixel) * 0.5f
@@ -87,12 +95,9 @@ class PixelFont : Disposable {
         }
         if (shadow > 0f) {
             // 1px drop shadow keeps light text readable over the arena.
-            val r = color.r; val g = color.g; val b = color.b
-            color.r = 0f; color.g = 0f; color.b = 0f
-            drawLine(batch, text, startX + shadow, y + shadow, pixel, color, alpha * 0.6f)
-            color.r = r; color.g = g; color.b = b
+            drawLine(batch, text, startX + shadow, y + shadow, pixel, 0f, 0f, 0f, a * alpha * 0.6f)
         }
-        drawLine(batch, text, startX, y, pixel, color, alpha)
+        drawLine(batch, text, startX, y, pixel, r, g, b, a * alpha)
     }
 
     private val tint = Color(1f, 1f, 1f, 1f)
@@ -103,9 +108,14 @@ class PixelFont : Disposable {
         x: Float,
         y: Float,
         pixel: Float,
-        color: Color,
-        alpha: Float,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float,
     ) {
+        // One color change per line instead of one per glyph.
+        tint.set(r, g, b, a)
+        batch.color = tint
         val advance = (GLYPH_WIDTH + 1) * pixel
         val drawWidth = GLYPH_WIDTH * pixel
         val drawHeight = GLYPH_HEIGHT * pixel
@@ -113,9 +123,6 @@ class PixelFont : Disposable {
         for (char in text) {
             val region = glyphFor(char)
             if (region != null) {
-                tint.set(color)
-                tint.a = color.a * alpha
-                batch.color = tint
                 batch.draw(region, cursor, y, drawWidth, drawHeight)
             }
             cursor += advance

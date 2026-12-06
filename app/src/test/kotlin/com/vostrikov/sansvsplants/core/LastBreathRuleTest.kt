@@ -129,6 +129,28 @@ class LastBreathRuleTest {
     }
 
     @Test
+    @DisplayName("a fatal seed does not corrupt the bullet loop that is reading it")
+    fun fatalBulletHitEndsTheFrameCleanly() {
+        val sim = testSim()
+        sim.start()
+        sim.makePlayerUntouchable()
+        // Two seeds sit on top of Sans: the first one is fatal, and death empties the
+        // very list the loop is walking. Before the guard this threw
+        // ConcurrentModificationException out of the render thread.
+        sim.spawnBullet(BulletKind.SEED, sim.player.x, sim.player.y, 0f, 0f, 6f, 0f, 5f)
+        sim.spawnBullet(BulletKind.SEED, sim.player.x, sim.player.y, 0f, 0f, 6f, 0f, 5f)
+        sim.player.hitsTaken = 1
+        sim.player.lastBreath = true
+        sim.player.invulnTimer = 0f
+
+        sim.update(1f / 60f)
+
+        assertFalse(sim.player.alive)
+        assertEquals(RunState.LOST, sim.state)
+        assertTrue(sim.bullets().isEmpty(), "the shot is cleared by the fatal hit")
+    }
+
+    @Test
     @DisplayName("nothing can be damaged after death")
     fun deathStopsTheFight() {
         val sim = testSim()

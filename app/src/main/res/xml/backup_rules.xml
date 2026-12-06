@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto Backup rules for Android 11 (API 30) and below.
+
+  The game is fully offline: the only state it ever writes is the records and the
+  two sound switches, stored by GdxProgressStore in a shared-preferences file.
+  Backing that single file up is what lets a player keep their best score when the
+  phone is replaced; everything else (cache, libGDX scratch files) stays local.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="." />
+</full-backup-content>
