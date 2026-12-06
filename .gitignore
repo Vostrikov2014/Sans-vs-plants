@@ -1,0 +1,22 @@
+# Gradle / build outputs
+.gradle/
+build/
+app/build/
+local.properties
+
+# Signing material must never be published
+keystore.properties
+*.jks
+*.keystore
+
+# Android Studio / IntelliJ
+.idea/*
+!.idea/.gitignore
+*.iml
+captures/
+
+# APK artifacts are produced by ./build-apk.sh
+apk/
+
+# OS noise
+.DS_Store
