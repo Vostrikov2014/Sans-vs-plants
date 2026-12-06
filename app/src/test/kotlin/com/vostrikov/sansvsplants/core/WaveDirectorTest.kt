@@ -34,8 +34,9 @@ class WaveDirectorTest {
         val boss = plan.single { it.kind == EnemyKind.FLOWER_KING }
         assertEquals(WaveDirector.statsOf(EnemyKind.FLOWER_KING).first, boss.hp, 0.01f)
         assertTrue(plan.filter { it !== boss }.all { boss.radius > it.radius }, "the boss is the biggest thing on the board")
-        // The king sits centred and high, so its patterns can fan out.
-        assertTrue(boss.xFraction in 0.4f..0.6f)
+        // In a sideways arena the king holds the far edge of the band, high enough
+        // that its patterns can fan out over the whole board.
+        assertTrue(boss.xFraction > 0.7f, "the king guards the right-hand edge")
         assertTrue(boss.yFraction < 0.5f)
     }
 

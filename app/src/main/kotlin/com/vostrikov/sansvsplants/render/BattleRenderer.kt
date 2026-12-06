@@ -17,7 +17,10 @@ import com.vostrikov.sansvsplants.core.Enemy
 import com.vostrikov.sansvsplants.core.EnemyKind
 import com.vostrikov.sansvsplants.core.BattleSim
 import com.vostrikov.sansvsplants.core.GameConfig
+import com.vostrikov.sansvsplants.core.Player
+import com.vostrikov.sansvsplants.core.SwingPhase
 import com.vostrikov.sansvsplants.core.ViewLayout
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -36,8 +39,8 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     val batch = SpriteBatch()
     private val camera = OrthographicCamera()
 
-    private var viewWidth = ViewLayout.REFERENCE_WIDTH
-    private var viewHeight = 640f
+    private var viewWidth = ViewLayout.DEFAULT_WIDTH
+    private var viewHeight = ViewLayout.REFERENCE_HEIGHT
 
     /** Decaying presentation-only state; never read by the simulation. */
     private var shake = 0f
@@ -50,6 +53,27 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     private class Mote(var x: Float, var y: Float, var speed: Float, var size: Float, var drift: Float)
 
     private val motes = ArrayList<Mote>(70)
+
+    /**
+     * One placed piece of scenery. [nx] is a fraction of the view width, so the whole
+     * scene is re-laid-out on a resize instead of being cropped or stretched; [phase] is
+     * what desynchronises the wind sway between neighbouring props.
+     */
+    private class Prop(val nx: Float, val scale: Float, val phase: Float)
+
+    private val clouds = ArrayList<Prop>(5)
+    private val farTrees = ArrayList<Prop>(14)
+    private val midTrees = ArrayList<Prop>(6)
+    private val nearTrees = ArrayList<Prop>(3)
+    private val bushes = ArrayList<Prop>(7)
+    private val tufts = ArrayList<Prop>(30)
+    private val blooms = ArrayList<Prop>(11)
+    private val stones = ArrayList<Prop>(5)
+
+    /** Where the sun ended up this frame, so the additive halo can be hung on it. */
+    private var sunX = 0f
+    private var sunY = 0f
+    private var sunSize = 0f
 
     private val tmp = Color(1f, 1f, 1f, 1f)
 
@@ -65,6 +89,29 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
                 )
             )
         }
+        // Scatter the scenery once, from a fixed seed: the same meadow on every run, because
+        // a background that rearranges itself between waves reads as a bug.
+        val scatter = kotlin.random.Random(0xC0FFEE)
+        fun fill(target: ArrayList<Prop>, count: Int, from: Float, to: Float, min: Float, max: Float) {
+            val step = (to - from) / count
+            repeat(count) { index ->
+                val nx = from + step * index + scatter.nextFloat() * step * 0.7f
+                val scale = min + scatter.nextFloat() * (max - min)
+                target.add(Prop(nx, scale, scatter.nextFloat() * 6.28f))
+            }
+        }
+        fill(clouds, 5, -0.05f, 1.05f, 0.85f, 1.5f)
+        fill(farTrees, 14, -0.03f, 1.03f, 0.75f, 1.15f)
+        fill(midTrees, 6, 0.02f, 0.99f, 0.95f, 1.25f)
+        // Three full-size trees frame the view; none of them stands in the lane the plants
+        // come down, so a canopy never hides an incoming seed.
+        nearTrees.add(Prop(0.03f, 1.75f, 0.4f))
+        nearTrees.add(Prop(0.30f, 1.5f, 2.6f))
+        nearTrees.add(Prop(1.02f, 1.9f, 4.9f))
+        fill(bushes, 7, 0.04f, 0.70f, 1.05f, 1.5f)
+        fill(tufts, 30, -0.01f, 1.01f, 0.7f, 1.6f)
+        fill(blooms, 11, 0f, 0.70f, 0.8f, 1.3f)
+        fill(stones, 5, 0f, 0.70f, 0.8f, 1.4f)
     }
 
     fun resize(width: Float, height: Float) {
@@ -154,60 +201,202 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
 
     private fun drawBackdrop(sim: BattleSim) {
         val b = batch
-        // Night sky: three stacked bands, cheapest possible gradient.
-        drawSolid(b, 0f, 0f, viewWidth, viewHeight * 0.34f, COLOR_SKY_TOP)
-        drawSolid(b, 0f, viewHeight * 0.34f, viewWidth, viewHeight * 0.30f, COLOR_SKY_MID)
-        drawSolid(b, 0f, viewHeight * 0.64f, viewWidth, viewHeight * 0.36f, COLOR_SKY_BOTTOM)
+        val ground = sim.arena.bottom
+        val k = viewHeight / ViewLayout.REFERENCE_HEIGHT
+        val horizon = ground - 74f * k
 
-        // Distant grass silhouettes: two rows of soft bumps.
-        val hillsY = viewHeight * 0.66f
-        var index = 0
-        while (index < 12) {
-            val cx = (index / 11f) * viewWidth + MathUtils.sin(index * 2.4f) * 12f
-            val radius = 26f + MathUtils.sin(index * 1.7f) * 9f
-            tmp.set(COLOR_HILL)
-            tmp.a = 1f
-            drawDisc(tmp, cx, hillsY + radius * 0.35f, radius)
-            index++
+        // --- sky -------------------------------------------------------------
+        // One baked column, stretched: a gradient costs a single quad and, supersampled
+        // the way it is baked, it has no visible steps.
+        b.color = WHITE
+        b.draw(atlas.region(Art.SKY), 0f, 0f, viewWidth, ground)
+
+        // --- sun -------------------------------------------------------------
+        sunSize = 104f * k
+        sunX = viewWidth * 0.45f
+        sunY = 74f * k
+        b.color = WHITE
+        b.draw(atlas.region(Art.SUN), sunX - sunSize * 0.5f, sunY - sunSize * 0.5f, sunSize, sunSize)
+
+        drawClouds(b, k)
+
+        // --- the far ridge ---------------------------------------------------
+        val bush = atlas.region(Art.BUSH)
+        tmp.set(Palette.HILL_FAR)
+        b.color = tmp
+        var ridge = 0
+        while (ridge < 13) {
+            val cx = (ridge / 12f) * viewWidth + sin(ridge * 1.7f) * 12f * k
+            val r = (46f + sin(ridge * 2.31f) * 16f) * k
+            b.draw(bush, cx - r, horizon - r * 0.55f + 12f * k, r * 2f, r * 0.95f)
+            ridge++
         }
-        drawSolid(b, 0f, hillsY + 6f, viewWidth, viewHeight - hillsY - 6f, COLOR_HILL)
+        // Haze over the ridge: the cheapest depth cue in the scene.
+        tmp.set(Palette.SKY_HAZE)
+        tmp.a = 0.42f
+        drawSolid(b, -2f, horizon - 30f * k, viewWidth + 4f, 58f * k, tmp)
 
-        // Snow motes, brighter above the board.
+        // --- the tree lines ----------------------------------------------------
+        drawTrees(b, farTrees, atlas.region(Art.TREE_FAR), horizon + 8f * k, k, Palette.HILL, 0.9f, 1.15f)
+        drawTrees(b, midTrees, atlas.region(Art.TREE_NEAR), horizon + 22f * k, k, Palette.CANOPY_DARK, 0.96f, 1.05f)
+
+        // --- the meadow -------------------------------------------------------
+        tmp.set(Palette.GRASS_DARK)
+        b.color = tmp
+        b.draw(atlas.region(Art.PIXEL), 0f, horizon + 16f * k, viewWidth, ground - horizon + 2f)
+        tmp.set(Palette.GRASS)
+        tmp.a = 0.5f
+        b.color = tmp
+        b.draw(atlas.region(Art.PIXEL), 0f, horizon + (ground - horizon) * 0.55f, viewWidth, (ground - horizon) * 0.45f + 2f)
+        tmp.set(Palette.GRASS_LIGHT)
+        tmp.a = 0.2f
+        b.color = tmp
+        b.draw(atlas.region(Art.PIXEL), 0f, ground - 26f * k, viewWidth, 26f * k)
+
+        // --- what grows in it --------------------------------------------------
+        drawScatter(b, stones, atlas.region(Art.ROCK), horizon, ground, k, Palette.STONE, 1.15f, 0f)
+        drawScatter(b, bushes, atlas.region(Art.BUSH), horizon, ground, k, Palette.CANOPY, 1.25f, 0.9f)
+        drawScatter(b, blooms, atlas.region(Art.FLOWER_SMALL), horizon, ground, k, Palette.PETAL, 1.05f, 2.8f)
+        drawScatter(b, tufts, atlas.region(Art.GRASS), horizon, ground, k, Palette.GRASS, 1.25f, 3.6f)
+        // The full-size trees come last so their canopies overlap the ridge and the bushes
+        // they stand in front of.
+        drawTrees(b, nearTrees, atlas.region(Art.TREE_NEAR), ground + 3f * k, k, Palette.CANOPY, 1f, 1.55f)
+
+        // --- the lip the feet rest on ------------------------------------------
+        b.color = WHITE
+        b.draw(atlas.region(Art.SOIL), 0f, ground, viewWidth, viewHeight - ground + 1f)
+        tmp.set(Palette.GRASS)
+        b.color = tmp
+        b.draw(atlas.region(Art.PIXEL), 0f, ground - 4f * k, viewWidth, 6f * k)
+        tmp.set(Palette.GRASS_LIGHT)
+        tmp.a = 0.95f
+        b.color = tmp
+        b.draw(atlas.region(Art.PIXEL), 0f, ground - 4.6f * k, viewWidth, 1.8f * k)
+
+        // --- pollen ------------------------------------------------------------
+        val dust = atlas.region(Art.DUST)
+        tmp.set(COLOR_POLLEN)
         for (m in motes) {
-            tmp.set(COLOR_SNOW)
-            tmp.a = if (m.y < sim.arena.top) 0.55f else 0.22f
-            drawSolid(b, m.x, m.y, m.size, m.size, tmp)
+            tmp.a = if (m.y < horizon) 0.42f else 0.24f
+            b.color = tmp
+            b.draw(dust, m.x, m.y, m.size, m.size)
         }
+
+        // The thumb column: a darker plate so the buttons never read as game objects.
+        val columnX = viewWidth * ViewLayout.CONTROLS_LEFT
+        tmp.set(COLOR_CONTROL_PANEL)
+        drawSolid(b, columnX, 0f, viewWidth - columnX, viewHeight, tmp)
+        drawSolid(b, columnX - 1f, 0f, 1f, viewHeight, COLOR_CONTROL_EDGE)
+        b.color = WHITE
     }
 
-    /** The fighting board: a dark panel with a bone-white border. */
+    private fun drawClouds(b: SpriteBatch, k: Float) {
+        val region = atlas.region(Art.CLOUD)
+        val drift = time * 0.0035f
+        for (c in clouds) {
+            val w = 112f * c.scale * k
+            val h = w * (region.regionHeight.toFloat() / region.regionWidth.toFloat())
+            // Wrapped so a cloud that leaves the right edge comes back on the left.
+            val wrapped = ((c.nx + drift) % 1.2f) * (viewWidth + w * 2f) - w
+            tmp.set(Palette.WHITE)
+            tmp.a = 0.9f
+            b.color = tmp
+            b.draw(region, wrapped, (14f + c.phase * 6.5f) * k, w, h)
+        }
+        b.color = WHITE
+    }
+
+    /**
+     * A row of trees standing with its base on [baseY]. Each sways about its own trunk,
+     * out of step with its neighbours: a dead-still background reads as a photograph pasted
+     * behind the fight rather than as a place.
+     */
+    private fun drawTrees(
+        b: SpriteBatch,
+        row: ArrayList<Prop>,
+        region: TextureRegion,
+        baseY: Float,
+        k: Float,
+        shade: Color,
+        alpha: Float,
+        size: Float,
+    ) {
+        for (p in row) {
+            val w = region.regionWidth * size * k * p.scale
+            val h = region.regionHeight * size * k * p.scale
+            val x = p.nx * viewWidth
+            val sway = sin(time * 0.85f + p.phase) * 1.3f
+            tmp.set(shade)
+            tmp.a = alpha
+            b.color = tmp
+            b.draw(region, x - w * 0.5f, baseY - h, w * 0.5f, h * 0.92f, w, h, 1f, 1f, sway)
+        }
+        b.color = WHITE
+    }
+
+    /**
+     * Small props scattered over the meadow. Depth comes from their position: the higher on
+     * screen (the nearer the horizon) a tuft sits, the smaller and the softer it is drawn,
+     * which is what turns a flat green band into ground that recedes.
+     */
+    private fun drawScatter(
+        b: SpriteBatch,
+        row: ArrayList<Prop>,
+        region: TextureRegion,
+        horizon: Float,
+        ground: Float,
+        k: Float,
+        base: Color,
+        unit: Float,
+        swayDegrees: Float,
+    ) {
+        val span = (ground - horizon).coerceAtLeast(1f)
+        for (p in row) {
+            val y = ground - (p.phase / 6.28f) * span * 0.95f
+            val depth = ((ground - y) / span).coerceIn(0f, 1f)
+            val size = unit * k * p.scale * (1.35f - 0.75f * depth)
+            val w = region.regionWidth * size
+            val h = region.regionHeight * size
+            val x = p.nx * viewWidth
+            val sway = if (swayDegrees > 0f) sin(time * 1.6f + p.nx * 11f) * swayDegrees else 0f
+            tmp.set(base)
+            tmp.a = 0.5f + 0.5f * (1f - depth)
+            b.color = tmp
+            b.draw(region, x - w * 0.5f, y - h * 0.6f, w * 0.5f, h * 0.8f, w, h, 1f, 1f, sway)
+        }
+        b.color = WHITE
+    }
+
+    /**
+     * What is left of the old fighting board: no panel, no border - the world is the arena
+     * now - only the danger wash down the lane the plants come from and the boss pulse.
+     */
     private fun drawBoard(sim: BattleSim) {
         val a = sim.arena
         val b = batch
-        drawSolid(b, a.left, a.top, a.width, a.height, COLOR_BOARD)
-        val border = if (sim.player.mode == CombatMode.BLUE) COLOR_BORDER_BLUE else COLOR_BOARD_BORDER
-        val t = 2f
-        drawSolid(b, a.left - t, a.top - t, a.width + t * 2f, t, border)
-        drawSolid(b, a.left - t, a.bottom, a.width + t * 2f, t, border)
-        drawSolid(b, a.left - t, a.top, t, a.height, border)
-        drawSolid(b, a.right, a.top, t, a.height, border)
 
-        // Faint floor lines inside the board to sell the depth.
-        tmp.set(COLOR_BOARD_LINE)
-        var line = 1
-        while (line < 4) {
-            val y = a.top + a.height * (line / 4f)
-            tmp.a = 0.10f + line * 0.05f
-            drawSolid(b, a.left + 3f, y, a.width - 6f, 1f, tmp)
-            line++
+        // The band the plants hold: a cold wash down the right side of the field, so the
+        // player can read "over there is danger" without counting sprites. It used to be one
+        // flat rectangle with a bright edge line, which over an open meadow looked like a
+        // box painted onto the world, so it now deepens towards the grass and stops short of
+        // the sky.
+        val bandLeft = sim.bandLeft()
+        val strips = 5
+        val stripHeight = a.height / strips
+        for (i in 0 until strips) {
+            val depth = (i + 1f) / strips
+            drawSolid(
+                b, bandLeft, a.top + stripHeight * i, a.right - bandLeft, stripHeight + 1f,
+                tmp.set(COLOR_BAND_WASH, 0.09f * depth * depth),
+            )
         }
 
-        // Boss wave: a red pulse along the top of the board.
+        // Boss wave: a red pulse along the top of the play field.
         if (sim.isBossAlive()) {
-            val pulse = 0.25f + 0.2f * sin(backgroundPhase * 4f)
+            val pulse = 0.18f + 0.12f * sin(backgroundPhase * 4f)
             tmp.set(COLOR_BOSS_LINE)
             tmp.a = pulse
-            drawSolid(b, a.left - t, a.top - t - 2f, a.width + t * 2f, 2f, tmp)
+            drawSolid(b, 0f, a.top - 3f, viewWidth * ViewLayout.CONTROLS_LEFT, 3f, tmp)
         }
     }
 
@@ -218,27 +407,63 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     private fun drawPlayer(sim: BattleSim) {
         val p = sim.player
         val b = batch
-        val blue = p.mode == CombatMode.BLUE
-        val bob = if (p.moving) sin(p.animTime * 13f) * 1.1f else sin(p.animTime * 3.1f) * 1.6f
+        val standY = sim.arena.standY(GameConfig.Default.playerStandHeight)
+        val lift = (standY - p.y).coerceAtLeast(0f)
+        // The walk frames already carry the bounce, so the body is only floated while
+        // standing; in the air the pose and the stretch do the work.
+        val bob = when {
+            p.moving || !p.grounded || p.swingPhase != SwingPhase.NONE -> 0f
+            else -> sin(p.animTime * 3.1f) * 1.6f
+        }
         val sprite = when {
             p.hurtAnim > 0f -> Art.SANS_HURT
-            p.throwAnim > 0f -> Art.SANS_THROW
-            p.moving -> Art.SANS_RUN
-            else -> Art.SANS_IDLE
+            p.isDashing() -> Art.SANS_DASH
+            p.swingPhase != SwingPhase.NONE -> Art.SANS_SLASH
+            !p.boneInHand -> Art.SANS_THROW
+            !p.grounded -> if (p.vy < 0f) Art.SANS_JUMP else Art.SANS_FALL
+            p.moving -> walkSprite(p)
+            else -> idleSprite(p)
         }
         val scale = 1.25f
+        // Rising stretches him, falling settles him back: the squash is what gives a jump
+        // weight without a single extra sprite.
+        val stretch = if (p.grounded) 1f else (1f + (abs(p.vy) / 2600f).coerceAtMost(0.1f))
         val region = atlas.region(sprite)
-        val width = region.regionWidth * scale
-        val height = region.regionHeight * scale
+        val width = region.regionWidth * scale / stretch
+        val height = region.regionHeight * scale * stretch
         val cx = p.x
         val cy = p.y + bob
 
-        // Shadow stays glued to the board floor.
-        drawCentered(atlas.region(Art.SHADOW), cx, sim.arena.bottom - 3f, 20f, 7f, COLOR_SHADOW)
+        // The shadow stays glued to the grass and shrinks as he leaves it.
+        val shrink = 1f - (lift / 150f).coerceAtMost(0.5f)
+        drawCentered(
+            atlas.region(Art.SHADOW), cx, sim.arena.bottom - 3f,
+            20f * shrink, 7f * shrink,
+            tmp.set(COLOR_SHADOW, (0.45f - lift / 260f).coerceAtLeast(0.14f)),
+        )
 
         // Mercy invulnerability reads as a blink.
         var alpha = 1f
         if (p.invulnTimer > 0f) alpha = if (((p.invulnTimer * 14f).toInt()) % 2 == 0) 0.35f else 0.95f
+
+        // A dodge is over in a tenth of a second, so it leaves ghosts behind it: without
+        // them the burst reads as a teleport rather than as speed.
+        if (p.isDashing()) {
+            val ghost = if (p.mode == CombatMode.BLUE) COLOR_EYE else COLOR_DASH_GHOST
+            for (i in 2 downTo 1) {
+                tmp.set(ghost)
+                tmp.a = 0.09f * i
+                b.color = tmp
+                val gx = cx - p.dashDir * i * 10f
+                b.draw(
+                    region,
+                    gx - width * 0.5f, cy - height * 0.5f,
+                    width * 0.5f, height * 0.5f,
+                    width, height,
+                    p.facing, 1f, 0f,
+                )
+            }
+        }
 
         tmp.set(if (p.lastBreath) COLOR_PLAYER_LAST_BREATH else COLOR_PLAYER)
         tmp.a = alpha
@@ -249,7 +474,11 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
             width * 0.5f, height * 0.5f,
             width, height,
             p.facing, 1f,
-            if (p.hurtAnim > 0f) sin(p.hurtAnim * 40f) * 4f else 0f,
+            when {
+                p.hurtAnim > 0f -> sin(p.hurtAnim * 40f) * 4f
+                p.swingPhase == SwingPhase.ACTIVE -> p.swingAngle * MathUtils.radiansToDegrees * 0.06f
+                else -> 0f
+            },
         )
         b.color = WHITE
 
@@ -259,6 +488,118 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         tmp.a = 0.75f + 0.25f * sin(p.animTime * 5f)
         b.color = tmp
         b.draw(soulRegion, cx - 4f, cy - 1f, 8f, 10f)
+        b.color = WHITE
+
+        // The bone itself, riding the arc of the swing.
+        if (p.swingPhase != SwingPhase.NONE) drawSwungBone(p, alpha)
+    }
+
+    /** Four baked frames, played straight through the walk cycle of the sim. */
+    private fun walkSprite(p: Player): String = when ((p.walkPhase * 4f).toInt() % 4) {
+        0 -> Art.SANS_WALK_0
+        1 -> Art.SANS_WALK_1
+        2 -> Art.SANS_WALK_2
+        else -> Art.SANS_WALK_3
+    }
+
+    /** Idle is a two-frame loop: shoulders up, shoulders down. */
+    private fun idleSprite(p: Player): String =
+        if ((p.animTime % 1.7f) < 1.0f) Art.SANS_IDLE else Art.SANS_IDLE_2
+
+    /** Half-angle of the arc the current swing covers, finisher included. */
+    private fun swingHalfArc(p: Player): Float {
+        val cfg = GameConfig.Default
+        val finisher = p.swingIndex >= 2
+        return (if (finisher) cfg.swingFinisherArc else cfg.swingArc) * 0.5f
+    }
+
+    /**
+     * Where the bone in the hand sits right now: it cocks back through the windup,
+     * crosses the arc during the active window and settles past the target.
+     */
+    private fun swingBoneAngle(p: Player): Float {
+        val cfg = GameConfig.Default
+        val total = (cfg.swingWindup + cfg.swingActive + cfg.swingRecovery).coerceAtLeast(0.001f)
+        val windupFrac = cfg.swingWindup / total
+        val activeFrac = cfg.swingActive / total
+        val half = swingHalfArc(p)
+        val t = p.swingProgress.coerceIn(0f, 1f)
+        return when {
+            t <= windupFrac -> p.swingAngle - half * (0.85f + 0.3f * (t / windupFrac))
+            t <= windupFrac + activeFrac -> {
+                val k = ((t - windupFrac) / activeFrac).coerceIn(0f, 1f)
+                val eased = 1f - (1f - k) * (1f - k)
+                p.swingAngle - half * 1.15f + half * 2.3f * eased
+            }
+            else -> {
+                val k = ((t - windupFrac - activeFrac) / (1f - windupFrac - activeFrac)).coerceIn(0f, 1f)
+                p.swingAngle + half * (1.15f - 0.75f * k)
+            }
+        }
+    }
+
+    private fun drawSwungBone(p: Player, alpha: Float) {
+        val b = batch
+        val angle = swingBoneAngle(p)
+        val radius = GameConfig.Default.swingRange * 0.62f
+        val boneX = p.x + cos(angle) * radius
+        val boneY = p.y + sin(angle) * radius * 0.85f
+        val region = atlas.region(Art.BONE)
+        val width = region.regionWidth * 1.05f
+        val height = region.regionHeight * 1.05f
+        tmp.set(if (p.mode == CombatMode.BLUE) COLOR_BLUE_BONE else COLOR_BONE_TINT)
+        tmp.a = alpha
+        b.color = tmp
+        b.draw(
+            region,
+            boneX - width * 0.5f, boneY - height * 0.5f,
+            width * 0.5f, height * 0.5f,
+            width, height,
+            1f, 1f,
+            MathUtils.radiansToDegrees * (angle + MathUtils.PI / 2f),
+        )
+        b.color = WHITE
+        // A swing that is landing reads as a white edge on the blade.
+        if (p.swingPhase == SwingPhase.ACTIVE) {
+            tmp.set(COLOR_SWING_EDGE)
+            tmp.a = 0.85f * (1f - p.swingProgress)
+            drawSolid(b, boneX - 1f, boneY - 1f, 2.5f, 2.5f, tmp)
+            b.color = WHITE
+        }
+    }
+
+    /** The swept trail of the bone, drawn additively after the bodies. */
+    private fun drawSwingStreak(sim: BattleSim) {
+        val p = sim.player
+        if (p.swingPhase == SwingPhase.NONE) return
+        val b = batch
+        val cfg = GameConfig.Default
+        val radius = cfg.swingRange * 0.62f
+        val half = swingHalfArc(p)
+        val now = swingBoneAngle(p)
+        val active = p.swingPhase == SwingPhase.ACTIVE
+        val strength = if (active) 1f else 0.45f
+        var step = 0
+        while (step < 7) {
+            // Ghosts of the blade trailing the current angle, fading backwards.
+            val back = (step + 1) / 7f
+            val angle = if (cos(p.swingAngle) >= 0f) now - half * back else now + half * back
+            val x = p.x + cos(angle) * radius
+            val y = p.y + sin(angle) * radius * 0.85f
+            tmp.set(if (p.mode == CombatMode.BLUE) COLOR_SWING_GLOW_BLUE else COLOR_SWING_GLOW)
+            tmp.a = (0.34f - back * 0.3f) * strength
+            val size = 16f + (1f - back) * 10f
+            b.color = tmp
+            b.draw(atlas.region(Art.GLOW_WHITE), x - size * 0.5f, y - size * 0.5f, size, size)
+            step++
+        }
+        if (active) {
+            // The hit box itself, for one beat, so the reach is learnable.
+            tmp.set(COLOR_SWING_ARC)
+            tmp.a = 0.26f * (p.swingTimer / cfg.swingActive).coerceIn(0f, 1f)
+            b.color = tmp
+            b.draw(atlas.region(Art.RING), p.x - radius, p.y - radius, radius * 2f, radius * 2f)
+        }
         b.color = WHITE
     }
 
@@ -272,7 +613,9 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         val scale = 1f
         val width = region.regionWidth * scale
         val height = region.regionHeight * scale
-        tmp.set(if (bone.blue) COLOR_BLUE_BONE else COLOR_BONE_TINT)
+        // A bone in flight is the white form's ability, so it never carries the blue
+        // tint: only the bone held in hand does, see [drawPlayerBody].
+        tmp.set(COLOR_BONE_TINT)
         // A bone coming back is caught in the light of the hand: slightly brighter.
         if (bone.state == BoneState.RETURNING) tmp.mul(1.15f)
         b.color = tmp
@@ -339,7 +682,9 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         }
         val width = region.regionWidth * scale
         val height = region.regionHeight * scale
-        val wobble = if (e.kind == EnemyKind.SNAPPER && e.telegraph > 0f) sin(time * 45f) * 2.5f else 0f
+        // A slow, small tremble while the lunge is being wound up. Faster than this read
+        // as dropped frames rather than as a plant shaking itself.
+        val wobble = if (e.kind == EnemyKind.SNAPPER && e.telegraph > 0f) sin(time * 22f) * 1.3f else 0f
         val rotation = when {
             e.dying -> MathUtils.radiansToDegrees * e.spin
             e.kind == EnemyKind.BUD -> MathUtils.radiansToDegrees * e.spin * 0.35f
@@ -474,7 +819,22 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         val b = batch
         val player = sim.player
 
+        // The sun's corona, hung on wherever the backdrop put it this frame. Drawn here
+        // rather than with the sky so it brightens whatever it overlaps, the way light does.
+        drawCentered(
+            atlas.region(Art.GLOW_WHITE), sunX, sunY, sunSize * 2.2f, sunSize * 2.2f,
+            tmp.set(COLOR_SUN_HALO, 0.3f + 0.05f * sin(time * 0.8f)),
+        )
+
         if (player.alive) {
+            // A dash is the only thing that glows on the body itself: the i-frames have to
+            // be readable in the one tenth of a second they last.
+            if (player.isDashing()) {
+                drawCentered(
+                    atlas.region(Art.GLOW_WHITE), player.x, player.y,
+                    44f, 34f, tmp.set(COLOR_DASH_GHOST, 0.35f * (player.dashTimer / GameConfig.Default.dashDuration).coerceIn(0f, 1f)),
+                )
+            }
             // Eye flame only burns in the second form; last breath keeps a spark.
             if (player.mode == CombatMode.BLUE) {
                 val flame = atlas.region(Art.EYE_FLAME)
@@ -498,10 +858,11 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         }
 
         for (bone in sim.bones()) {
-            val glow = if (bone.blue) Art.GLOW_BLUE else Art.GLOW_WHITE
             val size = 20f + (if (bone.state == BoneState.RETURNING) 6f else 0f)
-            drawCentered(atlas.region(glow), bone.x, bone.y, size, size, if (bone.blue) COLOR_BONE_GLOW_BLUE else COLOR_BONE_GLOW_WHITE)
+            drawCentered(atlas.region(Art.GLOW_WHITE), bone.x, bone.y, size, size, COLOR_BONE_GLOW_WHITE)
         }
+
+        if (player.alive) drawSwingStreak(sim)
 
         for (blaster in sim.blasters()) drawBeam(blaster)
 
@@ -562,13 +923,6 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         batch.draw(region, cx - w * 0.5f, cy - h * 0.5f, w, h)
     }
 
-    /** A soft, flattened disc used for the background hills. */
-    private fun drawDisc(color: Color, cx: Float, cy: Float, radius: Float) {
-        batch.color = color
-        batch.draw(atlas.region(Art.PIXEL), cx - radius, cy - radius * 0.6f, radius * 2f, radius * 1.2f)
-        batch.color = WHITE
-    }
-
     private fun drawRotated(region: TextureRegion, x: Float, y: Float, length: Float, thickness: Float, degrees: Float, color: Color) {
         batch.color = color
         // Origin on the skull's mouth so the beam grows out of it.
@@ -594,16 +948,17 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
 
     companion object {
         private val WHITE = Color(1f, 1f, 1f, 1f)
-        private val COLOR_SKY_TOP = Color(0.043f, 0.043f, 0.086f, 1f)
-        private val COLOR_SKY_MID = Color(0.063f, 0.078f, 0.137f, 1f)
-        private val COLOR_SKY_BOTTOM = Color(0.055f, 0.078f, 0.11f, 1f)
-        private val COLOR_HILL = Color(0.078f, 0.114f, 0.129f, 1f)
-        private val COLOR_SNOW = Color(0.82f, 0.9f, 1f, 1f)
-        private val COLOR_BOARD = Color(0.035f, 0.035f, 0.06f, 0.92f)
-        private val COLOR_BOARD_BORDER = Color(0.93f, 0.95f, 0.98f, 1f)
-        private val COLOR_BORDER_BLUE = Color(0.47f, 0.9f, 1f, 1f)
-        private val COLOR_BOARD_LINE = Color(0.6f, 0.7f, 0.9f, 1f)
+        private val COLOR_POLLEN = Color(1f, 0.98f, 0.86f, 1f)
         private val COLOR_BOSS_LINE = Color(1f, 0.33f, 0.4f, 1f)
+        private val COLOR_BAND_WASH = Color(0.28f, 0.5f, 0.42f, 1f)
+        private val COLOR_CONTROL_PANEL = Color(0.02f, 0.025f, 0.05f, 0.88f)
+        private val COLOR_CONTROL_EDGE = Color(0.55f, 0.62f, 0.78f, 0.5f)
+        private val COLOR_SUN_HALO = Color(1f, 0.82f, 0.45f, 1f)
+        private val COLOR_SWING_EDGE = Color(1f, 1f, 1f, 1f)
+        private val COLOR_DASH_GHOST = Color(0.8f, 0.92f, 1f, 1f)
+        private val COLOR_SWING_GLOW = Color(0.9f, 0.94f, 1f, 1f)
+        private val COLOR_SWING_GLOW_BLUE = Color(0.45f, 0.8f, 1f, 1f)
+        private val COLOR_SWING_ARC = Color(1f, 0.95f, 0.7f, 1f)
         private val COLOR_SHADOW = Color(0f, 0f, 0f, 0.45f)
         private val COLOR_PLAYER = Color(1f, 1f, 1f, 1f)
         private val COLOR_PLAYER_LAST_BREATH = Color(1f, 0.86f, 0.9f, 1f)
@@ -612,7 +967,6 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         private val COLOR_BONE_TINT = Color(1f, 1f, 1f, 1f)
         private val COLOR_BLUE_BONE = Color(0.55f, 0.88f, 1f, 1f)
         private val COLOR_BONE_GLOW_WHITE = Color(0.75f, 0.8f, 0.95f, 0.30f)
-        private val COLOR_BONE_GLOW_BLUE = Color(0.35f, 0.75f, 1f, 0.45f)
         private val COLOR_SKULL_TINT = Color(1f, 1f, 1f, 1f)
         private val COLOR_HIT_FLASH = Color(1f, 0.75f, 0.75f, 1f)
         private val COLOR_STUN = Color(0.55f, 0.9f, 1f, 1f)

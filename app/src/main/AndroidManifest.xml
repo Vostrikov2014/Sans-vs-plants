@@ -32,14 +32,17 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:resizeableActivity="false"
-            android:screenOrientation="portrait"
+            android:screenOrientation="landscape"
             android:theme="@style/Theme.SansVsPlants"
             android:windowSoftInputMode="stateHidden|adjustResize"
             tools:ignore="DiscouragedApi,LockedOrientationActivity,NonResizeableActivity">
-            <!-- Ignored on purpose: the whole arena, the HUD and the touch controls are
-                 laid out for a tall screen, so the fight would be unplayable sideways.
-                 Android 16+ may override this in some modes, which the renderer survives
-                 because the viewport is recomputed in onResize, not assumed. -->
+            <!-- Ignored on purpose: the fight is a sideways arena. Sans is on the left,
+                 the plants hover in the band on the right, the thumbs live in the right
+                 column, so the game only reads correctly in landscape. "landscape" and
+                 not "sensorLandscape" keeps the stick under the left thumb on every
+                 phone. Android 16+ may still override this in some modes, which the
+                 renderer survives because the viewport is recomputed in onResize and
+                 never assumed. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

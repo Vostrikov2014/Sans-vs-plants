@@ -29,11 +29,11 @@ class BlasterTest {
     private fun rig(): Rig {
         val sim = testSim()
         sim.makePlayerUntouchable()
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         sim.player.facing = 1f
         val target = sim.spawnOne(EnemyKind.SPROUT, hp = 1000f)
-        sim.freeze(target, x = 170f, y = 290f, hp = 1000f)
+        sim.freeze(target, x = RIG_TARGET_X, y = RIG_TARGET_Y, hp = 1000f)
         sim.giveBlueMode()
         return Rig(sim, target, Recorder(sim))
     }
@@ -175,11 +175,11 @@ class BlasterTest {
     fun bossTakesBeamDamage() {
         val sim = testSim()
         sim.makePlayerUntouchable()
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         sim.player.facing = 1f
         val boss = sim.spawnOne(EnemyKind.FLOWER_KING, hp = 260f, radius = 21f)
-        sim.freeze(boss, x = 180f, y = 250f, hp = 260f)
+        sim.freeze(boss, x = RIG_TARGET_X, y = RIG_TARGET_Y, hp = 260f)
         sim.giveBlueMode()
         val muzzleX = sim.player.x + sim.player.facing * 16f
         val muzzleY = sim.player.y - 26f
@@ -206,12 +206,12 @@ class BlasterTest {
     fun bossSecondPhase() {
         val sim = testSim()
         sim.makePlayerUntouchable()
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         val boss = sim.spawnOne(EnemyKind.FLOWER_KING, hp = 260f, radius = 21f)
         // Half health, and left free so its own behaviour runs: that is where the
         // phase switch lives.
-        sim.freeze(boss, x = 180f, y = 190f, hp = 120f)
+        sim.freeze(boss, x = RIG_TARGET_X, y = 150f, hp = 120f)
         boss.maxHp = 260f
         boss.stunTimer = 0f
         val rec = Recorder(sim)

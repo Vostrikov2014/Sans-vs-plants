@@ -296,12 +296,34 @@ object Effects {
         )
     }
 
-    fun boneTrail(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float, blue: Boolean) {
+    /** The leaving bone scrapes a little dust off the air; it is always a white bone. */
+    fun boneTrail(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float) {
         field.spawn(
             x, y, atlas.region(Art.DUST), count = 1,
             speedMin = 0f, speedMax = 12f, size = 5f, life = 0.22f,
-            color = if (blue) Palette.CYAN else Palette.BONE_SHADE,
+            color = Palette.BONE_SHADE,
             additive = true, drag = 3f,
+        )
+    }
+
+    /**
+     * A melee swing: air kicked up along the arc in front of Sans, wider and hotter
+     * on the finisher. Drawn from the body, not from the bone, so it reads as motion.
+     */
+    fun swing(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float, angle: Float, blue: Boolean, finisher: Boolean) {
+        val reach = 20f + if (finisher) 6f else 0f
+        field.spawn(
+            x + cos(angle) * reach, y + sin(angle) * reach, atlas.region(Art.SPARK),
+            count = if (finisher) 9 else 5,
+            speedMin = 30f, speedMax = if (finisher) 150f else 95f, size = 4f, life = 0.24f,
+            color = if (blue) Palette.CYAN else Palette.BONE, additive = true, drag = 3.4f,
+            directionDegrees = MathUtils.radiansToDegrees * angle, spreadDegrees = if (finisher) 150f else 95f,
+        )
+        field.spawn(
+            x, y, atlas.region(Art.DUST), count = if (finisher) 5 else 3,
+            speedMin = 6f, speedMax = 28f, size = 6f, life = 0.3f,
+            color = Palette.BONE_SHADE, drag = 2.6f, growth = -4f,
+            directionDegrees = MathUtils.radiansToDegrees * angle, spreadDegrees = 120f,
         )
     }
 
@@ -310,6 +332,64 @@ object Effects {
             x, y, atlas.region(Art.DUST), count = 1,
             speedMin = 4f, speedMax = 16f, size = MathUtils.random(2f, 4.5f), life = MathUtils.random(1.6f, 3.4f),
             color = Palette.WHITE, gravity = 6f, drag = 0.15f,
+        )
+    }
+
+    // --- feet on the grass -------------------------------------------------
+
+    /**
+     * The crouch before a jump: grass and soil come off the ground outwards, because the
+     * push is against the earth. Spawned at the grass line, not at the body centre.
+     */
+    fun jumpOff(atlas: ArtAtlas, field: ParticleField, x: Float, groundY: Float) {
+        field.spawn(
+            x, groundY, atlas.region(Art.DUST), count = 7,
+            speedMin = 24f, speedMax = 76f, size = 6f, life = 0.34f,
+            color = Palette.GRASS_LIGHT, gravity = 150f, drag = 2.2f,
+            directionDegrees = -90f, spreadDegrees = 150f,
+        )
+        field.spawn(
+            x, groundY, atlas.region(Art.RING), count = 1,
+            speedMin = 0f, speedMax = 1f, size = 10f, life = 0.24f,
+            color = Palette.WHITE, growth = 110f, drag = 0f,
+        )
+    }
+
+    /** A heavier puff on the landing, so the weight of the drop is felt. */
+    fun landDust(atlas: ArtAtlas, field: ParticleField, x: Float, groundY: Float, speed: Float) {
+        val strength = (speed / 400f).coerceIn(0.35f, 1.4f)
+        field.spawn(
+            x, groundY, atlas.region(Art.DUST), count = (5 + strength * 6).toInt(),
+            speedMin = 20f, speedMax = 60f * strength, size = 5f, life = 0.36f,
+            color = Palette.BONE_SHADE, gravity = 90f, drag = 2.4f,
+            directionDegrees = -90f, spreadDegrees = 160f,
+        )
+        field.spawn(
+            x, groundY, atlas.region(Art.GRASS), count = (2 + strength * 3).toInt(),
+            speedMin = 40f, speedMax = 110f * strength, size = 7f, life = 0.4f,
+            color = Palette.GRASS, gravity = 260f, drag = 1.4f, spin = 260f,
+            directionDegrees = -90f, spreadDegrees = 120f,
+        )
+    }
+
+    /**
+     * The dodge: a flat smear along the burst line plus the dust torn off the grass. The
+     * streak is a stretched ring rather than a sprite, which is what reads as speed.
+     */
+    fun dashStreak(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float, dir: Float) {
+        repeat(6) { index ->
+            val along = (index / 5f) * 26f * dir
+            field.spawn(
+                x - along, y, atlas.region(Art.DUST), count = 1,
+                speedMin = 0f, speedMax = 10f, size = 10f - index, life = 0.26f,
+                color = Palette.CYAN_PALE, additive = true, drag = 2f, growth = -8f,
+            )
+        }
+        field.spawn(
+            x, y + 10f, atlas.region(Art.GRASS), count = 5,
+            speedMin = 50f, speedMax = 130f, size = 7f, life = 0.38f,
+            color = Palette.GRASS_LIGHT, gravity = 280f, drag = 1.6f, spin = 320f,
+            directionDegrees = -150f * dir, spreadDegrees = 60f,
         )
     }
 }

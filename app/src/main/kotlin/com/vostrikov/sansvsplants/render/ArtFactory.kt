@@ -13,9 +13,25 @@ object Art {
     /** 1x1 white pixel: every flat rectangle (board, bars, flashes) uses it. */
     const val PIXEL = "pixel"
     const val SANS_IDLE = "sans_idle"
-    const val SANS_RUN = "sans_run"
+
+    /** Second half of the idle breathing pair. */
+    const val SANS_IDLE_2 = "sans_idle_2"
+
+    /** Four baked frames of the walk cycle, played in order. */
+    const val SANS_WALK_0 = "sans_walk_0"
+    const val SANS_WALK_1 = "sans_walk_1"
+    const val SANS_WALK_2 = "sans_walk_2"
+    const val SANS_WALK_3 = "sans_walk_3"
+
+    /** The swing pose: weapon arm out, weight on the front foot. */
+    const val SANS_SLASH = "sans_slash"
     const val SANS_THROW = "sans_throw"
     const val SANS_HURT = "sans_hurt"
+
+    /** Grounded poses: tucked legs on the way up, dangling on the way down, flat on a dodge. */
+    const val SANS_JUMP = "sans_jump"
+    const val SANS_FALL = "sans_fall"
+    const val SANS_DASH = "sans_dash"
     const val EYE_FLAME = "eye_flame"
     const val FLOWER = "flower"
     const val FLOWER_ANGRY = "flower_angry"
@@ -41,13 +57,59 @@ object Art {
     const val SPARK = "spark"
     const val RING = "ring"
     const val PUFF = "puff"
+
+    // --- the open-air world -------------------------------------------------
+    /** Sun disc with its corona and slow rays; drawn additively over the sky. */
+    const val SUN = "sun"
+    const val CLOUD = "cloud"
+
+    /** Two tree depths: the far row is softer and bluer, the near row has a trunk. */
+    const val TREE_NEAR = "tree_near"
+    const val TREE_FAR = "tree_far"
+    const val BUSH = "bush"
+    const val GRASS = "grass"
+    const val FLOWER_SMALL = "flower_small"
+    const val ROCK = "rock"
+
+    /** One-column vertical blends, stretched over the sky and the soil bands. */
+    const val SKY = "sky"
+    const val SOIL = "soil"
 }
 
 /**
- * Bakes the complete art set into a single texture (one bind, one batch) during
- * game startup. Sizes are chosen so the sheet stays well under 1024 px wide.
+ * Bakes the complete art set into a single texture (one bind, one batch) during game
+ * startup.
+ *
+ * Every [SpriteBrush] is rasterised at four texels per design unit with anti-aliased
+ * edges, so the sheet is a few times the size of the old pixel-art one and is sampled with
+ * linear filtering: the art stops being a grid of visible blocks. The regions hand out
+ * their *design* size rather than their texel size (see [SmoothRegion]), which is what
+ * keeps every "sprite size = region size x scale" line in the renderers untouched.
  */
 class ArtAtlas : Disposable {
+
+    /**
+     * A texture region whose reported size is in design units while it samples the
+     * supersampled block it was baked into.
+     *
+     * The reported size has to be overridden, not assigned: `TextureRegion.setRegionWidth`
+     * recomputes the texture coordinates from the size it is given, so writing the design
+     * width into it would shrink the sampled block to a quarter of the sprite and every
+     * region would render as a magnified fragment of itself.
+     */
+    private class SmoothRegion(
+        texture: Texture,
+        x: Int,
+        y: Int,
+        pixelsWide: Int,
+        pixelsHigh: Int,
+        private val designWidth: Int,
+        private val designHeight: Int,
+    ) : TextureRegion(texture, x, y, pixelsWide, pixelsHigh) {
+        override fun getRegionWidth(): Int = designWidth
+
+        override fun getRegionHeight(): Int = designHeight
+    }
 
     private val regions = HashMap<String, TextureRegion>()
     lateinit var texture: Texture
@@ -61,10 +123,18 @@ class ArtAtlas : Disposable {
         val sprites = LinkedHashMap<String, SpriteBrush>()
 
         sprites[Art.PIXEL] = pixel()
-        sprites[Art.SANS_IDLE] = sans(pose = 0)
-        sprites[Art.SANS_RUN] = sans(pose = 1)
+        sprites[Art.SANS_IDLE] = sans(pose = 0, frame = 0)
+        sprites[Art.SANS_IDLE_2] = sans(pose = 0, frame = 1)
+        sprites[Art.SANS_WALK_0] = sans(pose = 1, frame = 0)
+        sprites[Art.SANS_WALK_1] = sans(pose = 1, frame = 1)
+        sprites[Art.SANS_WALK_2] = sans(pose = 1, frame = 2)
+        sprites[Art.SANS_WALK_3] = sans(pose = 1, frame = 3)
+        sprites[Art.SANS_SLASH] = sans(pose = 4)
         sprites[Art.SANS_THROW] = sans(pose = 2)
         sprites[Art.SANS_HURT] = sans(pose = 3)
+        sprites[Art.SANS_JUMP] = sans(pose = 5)
+        sprites[Art.SANS_FALL] = sans(pose = 6)
+        sprites[Art.SANS_DASH] = sans(pose = 7)
         sprites[Art.EYE_FLAME] = eyeFlame()
         sprites[Art.FLOWER] = flower(angry = false)
         sprites[Art.FLOWER_ANGRY] = flower(angry = true)
@@ -90,28 +160,47 @@ class ArtAtlas : Disposable {
         sprites[Art.SPARK] = spark()
         sprites[Art.RING] = ringSprite()
         sprites[Art.PUFF] = puff()
+        sprites[Art.SUN] = sun()
+        sprites[Art.CLOUD] = cloud()
+        sprites[Art.TREE_NEAR] = tree(near = true)
+        sprites[Art.TREE_FAR] = tree(near = false)
+        sprites[Art.BUSH] = bush()
+        sprites[Art.GRASS] = grassTuft()
+        sprites[Art.FLOWER_SMALL] = fieldFlower()
+        sprites[Art.ROCK] = rock()
+        sprites[Art.SKY] = skyBlend()
+        sprites[Art.SOIL] = soilBlend()
 
-        // Shelf packing: sort by height, wrap into rows. Good enough for 30
-        // small sprites and trivially debuggable.
-        val padding = 1
-        val sheetWidth = 256
+        // Shelf packing: rows of blocks, trivially debuggable and good enough for the
+        // whole set. Offsets and sizes are in texels, the region keeps the design size.
+        val padding = 3
+        val sheetWidth = 1024
         var cursorX = padding
         var cursorY = padding
         var rowHeight = 0
         val placed = HashMap<String, IntArray>()
 
         for ((name, brush) in sprites) {
-            if (cursorX + brush.width + padding > sheetWidth) {
+            if (cursorX + brush.pixelWidth + padding > sheetWidth) {
                 cursorX = padding
                 cursorY += rowHeight + padding
                 rowHeight = 0
             }
-            placed[name] = intArrayOf(cursorX, cursorY, brush.width, brush.height)
-            cursorX += brush.width + padding
-            rowHeight = maxOf(rowHeight, brush.height)
+            placed[name] = intArrayOf(
+                cursorX, cursorY,
+                brush.pixelWidth, brush.pixelHeight,
+                brush.width, brush.height,
+            )
+            cursorX += brush.pixelWidth + padding
+            rowHeight = maxOf(rowHeight, brush.pixelHeight)
         }
 
-        val sheetHeight = cursorY + rowHeight + padding
+        // A power-of-two sheet is the one texture size every GLES 2.0 device accepts.
+        var sheetHeight = cursorY + rowHeight + padding
+        var pot = 256
+        while (pot < sheetHeight) pot *= 2
+        sheetHeight = pot
+
         val sheet = Pixmap(sheetWidth, sheetHeight, Pixmap.Format.RGBA8888)
         sheet.setBlending(Pixmap.Blending.None)
         sheet.setColor(0f, 0f, 0f, 0f)
@@ -123,14 +212,16 @@ class ArtAtlas : Disposable {
         sprites.values.forEach { it.pixmap.dispose() }
 
         val built = Texture(sheet)
-        built.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest)
+        // Linear filtering is the other half of the upgrade: the baked feather only shows
+        // up when the texture is not snapped back to a nearest texel.
+        built.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
         // The painter writes straight (non-premultiplied) alpha, which is exactly
         // what SpriteBatch blends with by default (SRC_ALPHA / ONE_MINUS_SRC_ALPHA).
         sheet.dispose()
         texture = built
 
         for ((name, box) in placed) {
-            val region = TextureRegion(built, box[0], box[1], box[2], box[3])
+            val region = SmoothRegion(built, box[0], box[1], box[2], box[3], box[4], box[5])
             // The whole game renders in a y-down orthographic space (the
             // simulation uses screen coordinates), so every baked sprite is
             // flipped once here: pixmap row 0 then appears at the top.
@@ -148,88 +239,203 @@ class ArtAtlas : Disposable {
     // Characters
     // ---------------------------------------------------------------------
 
-    /** The universal flat rectangle source; scaled by the renderer. */
+    /**
+     * The universal flat rectangle source; scaled by the renderer.
+     *
+     * Eight design units of solid colour rather than the old single texel: sampled with
+     * linear filtering, a one-texel block fades into the transparent padding at its edge
+     * and every UI bar would grow soft, see-through borders. A block that is uniformly
+     * opaque inside keeps hard edges at any stretch while still giving the outline its
+     * sub-texel softness.
+     */
     private fun pixel(): SpriteBrush {
-        val b = SpriteBrush(1, 1)
-        b.rect(0, 0, 1, 1, Palette.WHITE)
+        val b = SpriteBrush(8, 8)
+        b.rect(0, 0, 8, 8, Palette.WHITE)
         return b
     }
 
     /**
-     * Sans: a short skeleton in a blue jacket. Four poses share the same body so
-     * the silhouette never changes mid-fight.
+     * Sans: a short skeleton in a blue jacket. Every pose shares one body built from
+     * offsets, so the silhouette never changes mid-fight. The body parts are capsules and
+     * ellipses placed on float coordinates: the legs, the ribcage and the cloth come out
+     * rounded instead of stepped, which is what makes the same character fit the new art.
+     *
+     * @param pose  0 idle, 1 walk, 2 throw, 3 hurt, 4 slash, 5 jump, 6 fall, 7 dodge
+     * @param frame 0..3 through the walk cycle; for the idle pose it is the 0/1
+     *              breathing pair
      */
-    private fun sans(pose: Int): SpriteBrush {
+    private fun sans(pose: Int, frame: Int = 0): SpriteBrush {
         val b = SpriteBrush(20, 26)
         val outline = Palette.OUTLINE
+        val cycle = WALK_CYCLE[frame.coerceIn(0, 3)]
+        val walking = pose == 1
+        val slash = pose == 4
+        val jumping = pose == 5
+        val falling = pose == 6
+        val dashing = pose == 7
+
+        val legShiftL = when {
+            walking -> cycle[0]
+            slash -> -2
+            dashing -> -4
+            jumping -> -1
+            falling -> -2
+            else -> 0
+        }
+        val legShiftR = when {
+            walking -> cycle[2]
+            slash -> 2
+            dashing -> -2
+            jumping -> 1
+            falling -> 2
+            else -> 0
+        }
+        // How far a foot leaves the grass: tucked up on a jump, trailing on a dodge.
+        val liftL = when {
+            walking -> cycle[1].toFloat()
+            jumping -> 5f
+            falling -> 1f
+            dashing -> 4f
+            else -> 0f
+        }
+        val liftR = when {
+            walking -> cycle[3].toFloat()
+            jumping -> 2f
+            falling -> 3f
+            dashing -> 2f
+            else -> 0f
+        }
+        val drop = when {
+            walking -> cycle[4]
+            slash -> 1
+            dashing -> 1
+            pose == 0 -> frame
+            else -> 0
+        }
+        val arm = if (walking) cycle[5] else 0
+        val lean = when (pose) {
+            4 -> 1
+            3 -> -1
+            7 -> 2
+            5 -> -1
+            else -> 0
+        }
+
+        val hx = 10f + lean
+        val hy = 7f + drop
+        val jacketX = hx - 6f
+        val jacketY = hy + 6f
 
         // --- skull -----------------------------------------------------------
-        b.disc(10, 7, 6, outline)
-        b.disc(10, 7, 5, Palette.BONE)
-        b.px(6, 4, Palette.BONE_SHADE)
-        b.px(13, 3, Palette.BONE_SHADE)
-        // Cranium shading: a soft band along the bottom of the skull.
-        for (x in 6..14) b.px(x, 11, Palette.BONE_SHADE, 0.5f)
+        b.discf(hx, hy, 6.3f, outline)
+        b.discf(hx, hy, 5.3f, Palette.BONE)
+        // Volume: a highlight on the upper left of the cranium, a shade across the jaw.
+        b.discf(hx - 1.7f, hy - 2.3f, 2.4f, Palette.WHITE, 0.5f)
+        b.ellipsef(hx, hy + 3.9f, 4.4f, 1.6f, Palette.BONE_SHADE, 0.5f)
 
         // Eye sockets.
-        b.rect(6, 6, 2, 3, outline)
-        b.rect(12, 6, 2, 3, outline)
-        when (pose) {
-            3 -> {
+        b.ellipsef(hx - 3.1f, hy, 1.6f, 2.1f, outline)
+        b.ellipsef(hx + 3.1f, hy, 1.6f, 2.1f, outline)
+        when {
+            pose == 3 -> {
                 // Hurt: squeezed-shut eyes.
-                b.line(6, 7, 7, 8, Palette.CYAN_PALE)
-                b.line(13, 7, 12, 8, Palette.CYAN_PALE)
+                b.capsule(hx - 4f, hy - 0.6f, hx - 2.2f, hy + 0.8f, 0.45f, Palette.CYAN_PALE)
+                b.capsule(hx + 2.2f, hy + 0.8f, hx + 4f, hy - 0.6f, 0.45f, Palette.CYAN_PALE)
+            }
+            slash || dashing -> {
+                // Both eyes locked on the target.
+                b.discf(hx - 3.1f, hy, 0.8f, Palette.WHITE)
+                b.discf(hx + 3.1f, hy, 0.8f, Palette.WHITE)
             }
             else -> {
                 // Left eye keeps a small pupil, the right one is the empty socket
                 // that later lights up blue.
-                b.px(7, 7, Palette.WHITE)
+                b.discf(hx - 3.1f, hy + 0.2f, 0.8f, Palette.WHITE)
             }
         }
 
         // Nose and a wide toothy grin.
-        b.px(10, 8, outline)
-        b.line(6, 10, 14, 10, outline)
-        for (x in 7..13 step 2) b.px(x, 10, Palette.BONE)
-        b.px(8, 9, Palette.BONE_SHADE)
-        b.px(12, 9, Palette.BONE_SHADE)
+        b.discf(hx, hy + 1.7f, 0.8f, outline)
+        b.capsule(hx - 4.2f, hy + 3.3f, hx + 4.2f, hy + 3.3f, 0.55f, outline)
+        for (tooth in -3..3 step 2) {
+            b.rectf(hx + tooth - 0.4f, hy + 2.8f, 1.1f, 1.1f, Palette.BONE)
+        }
+        b.rectf(hx - 1.2f, hy + 2.4f, 0.9f, 0.9f, Palette.BONE_SHADE)
+        b.rectf(hx + 1.4f, hy + 2.4f, 0.9f, 0.9f, Palette.BONE_SHADE)
 
         // --- jacket ----------------------------------------------------------
-        b.roundedRect(4, 13, 12, 8, 1, Palette.JACKET)
-        b.rect(5, 20, 10, 1, Palette.JACKET_DARK)
+        b.roundedBox(jacketX, jacketY, 12f, 8.6f, 2.6f, outline)
+        b.roundedBox(jacketX + 0.5f, jacketY + 0.5f, 11f, 7.6f, 2.2f, Palette.JACKET)
+        // Cloth shading kept inside the rounded plate: a sheen along the shoulders and a
+        // darker hem, which is what a flat rectangle was missing.
+        b.rectf(jacketX + 1.6f, jacketY + 1f, 8.8f, 1.3f, Palette.JACKET_LIGHT, 0.55f)
+        b.rectf(jacketX + 1.2f, jacketY + 6.5f, 9.6f, 1.4f, Palette.JACKET_DARK, 0.8f)
         // Open front: shirt strip and zipper line.
-        b.rect(9, 13, 2, 8, Palette.SHIRT)
-        b.px(10, 15, Palette.JACKET_DARK)
-        b.px(10, 17, Palette.JACKET_DARK)
+        b.rectf(hx - 1.1f, jacketY + 0.6f, 2.2f, 7.4f, Palette.SHIRT)
+        b.rectf(hx - 0.5f, jacketY + 2.2f, 1f, 1f, Palette.JACKET_DARK)
+        b.rectf(hx - 0.5f, jacketY + 4.2f, 1f, 1f, Palette.JACKET_DARK)
         // Sleeves.
-        b.rect(2, 14, 3, 6, Palette.JACKET)
-        b.rect(15, 14, 3, 6, Palette.JACKET)
-        b.rectBorder(2, 14, 3, 6, Palette.JACKET_DARK)
-        // Hands: bone-coloured stubs.
-        when (pose) {
-            2 -> {
-                b.rect(16, 12, 3, 2, Palette.BONE)   // throwing arm up
-                b.rect(1, 19, 3, 2, Palette.BONE)
+        val sleeveY = jacketY + 2f
+        when {
+            slash -> {
+                b.capsule(jacketX + 10f, sleeveY, jacketX + 15f, sleeveY - 0.6f, 1.9f, Palette.JACKET)
+                b.capsule(jacketX + 1f, sleeveY, jacketX - 2.4f, sleeveY + 4.4f, 1.8f, Palette.JACKET)
+                b.discf(jacketX + 15f, sleeveY - 0.6f, 1.5f, Palette.BONE)
+                b.discf(jacketX - 2.4f, sleeveY + 4.4f, 1.4f, Palette.BONE)
+            }
+            pose == 2 -> {
+                b.capsule(jacketX + 10f, sleeveY, jacketX + 14f, sleeveY - 3.4f, 1.9f, Palette.JACKET)
+                b.capsule(jacketX + 1f, sleeveY, jacketX - 2.4f, sleeveY + 4.4f, 1.8f, Palette.JACKET)
+                b.discf(jacketX + 14f, sleeveY - 3.4f, 1.5f, Palette.BONE)
+                b.discf(jacketX - 2.4f, sleeveY + 4.4f, 1.4f, Palette.BONE)
+            }
+            dashing || jumping || falling -> {
+                // Arms thrown back by the acceleration, or up to keep balance.
+                val armBack = if (jumping || falling) -3.4f else -2.6f
+                b.capsule(jacketX + 10f, sleeveY, jacketX + 13.4f, sleeveY + armBack, 1.9f, Palette.JACKET)
+                b.capsule(jacketX + 1f, sleeveY, jacketX - 2.6f, sleeveY + armBack, 1.9f, Palette.JACKET)
+                b.discf(jacketX + 13.4f, sleeveY + armBack, 1.5f, Palette.BONE)
+                b.discf(jacketX - 2.6f, sleeveY + armBack, 1.5f, Palette.BONE)
             }
             else -> {
-                b.rect(1, 19, 3, 2, Palette.BONE)
-                b.rect(16, 19, 3, 2, Palette.BONE)
+                b.capsule(jacketX + 10f, sleeveY, jacketX + 12f - arm, sleeveY + 4.6f, 1.9f, Palette.JACKET)
+                b.capsule(jacketX + 1f, sleeveY, jacketX - 2f + arm, sleeveY + 4.6f, 1.9f, Palette.JACKET)
+                b.discf(jacketX + 12f - arm, sleeveY + 4.6f, 1.5f, Palette.BONE)
+                b.discf(jacketX - 2f + arm, sleeveY + 4.6f, 1.5f, Palette.BONE)
             }
         }
         // Collar.
-        b.rect(6, 12, 8, 1, Palette.JACKET_DARK)
+        b.roundedBox(hx - 4.4f, jacketY - 1.4f, 8.8f, 2.4f, 1.1f, Palette.JACKET_DARK)
 
         // --- shorts, legs, slippers -----------------------------------------
-        b.rect(5, 21, 10, 2, Palette.SHORTS)
-        val legOffset = when (pose) {
-            1 -> 1
-            else -> 0
-        }
-        b.rect(6 - legOffset, 23, 2, 2, Palette.BONE)
-        b.rect(12 + legOffset, 23, 2, 2, Palette.BONE)
-        b.rect(5 - legOffset, 25, 4, 1, Palette.CYAN_PALE)
-        b.rect(11 + legOffset, 25, 4, 1, Palette.CYAN_PALE)
+        b.roundedBox(hx - 5f, jacketY + 7.4f, 10f, 3.2f, 1.4f, Palette.SHORTS)
+        val legTop = jacketY + 9.6f
+        val footL = 24.4f - liftL
+        val footR = 24.4f - liftR
+        val ankleL = hx - 3f + legShiftL
+        val ankleR = hx + 3f + legShiftR
+        b.capsule(ankleL, legTop, ankleL + legShiftL * 0.5f, footL, 1.3f, Palette.BONE)
+        b.capsule(ankleR, legTop, ankleR + legShiftR * 0.5f, footR, 1.3f, Palette.BONE)
+        b.ellipsef(ankleL + legShiftL * 0.5f + 0.7f, footL + 0.4f, 2.7f, 1.3f, Palette.CYAN_PALE)
+        b.ellipsef(ankleR + legShiftR * 0.5f + 0.7f, footR + 0.4f, 2.7f, 1.3f, Palette.CYAN_PALE)
+        b.ellipsef(ankleL + legShiftL * 0.5f + 0.7f, footL + 0.9f, 2.4f, 0.7f, Palette.BLUE_CORE, 0.5f)
+        b.ellipsef(ankleR + legShiftR * 0.5f + 0.7f, footR + 0.9f, 2.4f, 0.7f, Palette.BLUE_CORE, 0.5f)
         return b
+    }
+
+    companion object {
+        /**
+         * The walk cycle, in play order:
+         * [left leg shift, left foot lift, right leg shift, right foot lift,
+         * body drop, arm counter-swing]. A wide contact pose with the body low,
+         * a passing pose with one foot off the ground, its mirror, passing again.
+         */
+        private val WALK_CYCLE = arrayOf(
+            intArrayOf(2, 0, -2, 0, 1, 0),
+            intArrayOf(1, 1, -1, 0, 0, 1),
+            intArrayOf(-2, 0, 2, 0, 1, 0),
+            intArrayOf(-1, 0, 1, 1, 0, -1),
+        )
     }
 
     /** Blue eye flame: drawn additively over the empty socket in mode 2. */
@@ -527,6 +733,209 @@ class ArtAtlas : Disposable {
         b.disc(11, 7, 3, Palette.BONE_SHADE)
         b.disc(9, 11, 3, Palette.BONE_SHADE)
         b.glow(8, 8, 7, Palette.BONE_SHADE)
+        return b
+    }
+
+    // ---------------------------------------------------------------------
+    // The open-air world
+    //
+    // None of this is animated in a shader: the background is a handful of sprites placed
+    // along parallax lines, plus two vertical blends stretched over the empty space. Baked
+    // once at four texels per unit, they are cheap to draw and never show a grid.
+    // ---------------------------------------------------------------------
+
+    /**
+     * The sun: a hot core, a soft corona and twelve rays of alternating length. Drawn
+     * additively, so the rays over the sky read as light rather than as yellow sticks.
+     */
+    private fun sun(): SpriteBrush {
+        val b = SpriteBrush(44, 44)
+        val c = 22f
+        for (ray in 0 until 12) {
+            val angle = ray * (Math.PI.toFloat() / 6f)
+            val long = ray % 2 == 0
+            val inner = 12f
+            val outer = if (long) 21f else 17f
+            b.capsule(
+                c + cos(angle) * inner, c + sin(angle) * inner,
+                c + cos(angle) * outer, c + sin(angle) * outer,
+                if (long) 1.5f else 1.1f, Palette.SUN_GLOW, 0.55f,
+            )
+        }
+        b.glowf(c, c, 15f, Palette.SUN_GLOW, power = 2f, alpha = 0.9f)
+        b.discf(c, c, 10.2f, Palette.SUN)
+        b.discf(c, c, 8.4f, Palette.SUN_CORE)
+        // A small specular knot, upper left, so the disc is not a flat coin.
+        b.discf(c - 3f, c - 3.4f, 2.6f, Palette.WHITE, 0.55f)
+        return b
+    }
+
+    /** A cumulus: five puffs, each drawn twice - shade first, then the lit cap above it. */
+    private fun cloud(): SpriteBrush {
+        val b = SpriteBrush(48, 18)
+        val puffs = arrayOf(
+            floatArrayOf(12f, 12f, 7f),
+            floatArrayOf(20f, 9f, 8.5f),
+            floatArrayOf(29f, 11f, 6.5f),
+            floatArrayOf(36f, 13f, 5f),
+            floatArrayOf(25f, 13f, 7f),
+        )
+        for (p in puffs) {
+            b.discf(p[0], p[1] + 1.2f, p[2], Palette.CLOUD_SHADE, 0.85f)
+        }
+        for (p in puffs) {
+            b.discf(p[0], p[1], p[2], Palette.CLOUD)
+        }
+        // Sunlit rim along the top of the main mass.
+        b.ellipsef(22f, 6.4f, 9.5f, 1.4f, Palette.WHITE, 0.7f)
+        b.ellipsef(12f, 9.4f, 4.6f, 1.1f, Palette.WHITE, 0.5f)
+        return b
+    }
+
+    /**
+     * A tree. The near variant is drawn with a visible trunk, root flare and leaf speckle;
+     * the far one is a softer mass, because at background scale detail only becomes noise.
+     */
+    private fun tree(near: Boolean): SpriteBrush {
+        val b = if (near) SpriteBrush(40, 60) else SpriteBrush(36, 48)
+        val trunkX = b.width * 0.5f
+        val baseY = (b.height - 1).toFloat()
+        val canopyY = if (near) 20f else 17f
+
+        if (near) {
+            b.capsule(trunkX, baseY, trunkX - 0.6f, canopyY + 10f, 3.1f, Palette.BARK_DARK)
+            b.capsule(trunkX - 0.4f, baseY - 1f, trunkX - 1f, canopyY + 11f, 2.3f, Palette.BARK)
+            // Root flare and two branches disappearing into the canopy.
+            b.capsule(trunkX - 4.4f, baseY, trunkX - 0.8f, baseY - 4.4f, 1.4f, Palette.BARK_DARK)
+            b.capsule(trunkX + 4.2f, baseY, trunkX - 0.4f, baseY - 4f, 1.3f, Palette.BARK_DARK)
+            b.capsule(trunkX - 0.8f, canopyY + 16f, trunkX - 7.4f, canopyY + 11f, 1.2f, Palette.BARK)
+            b.capsule(trunkX - 0.6f, canopyY + 13f, trunkX + 6.8f, canopyY + 8f, 1.2f, Palette.BARK)
+        } else {
+            b.capsule(trunkX, baseY, trunkX, canopyY + 12f, 2.2f, Palette.BARK_DARK)
+        }
+
+        // Canopy: six blobs, dark silhouette first, then the mid tone, then light on the
+        // sun-facing (left) side, which is what turns a green lump into a lit volume.
+        val blobs = if (near) {
+            arrayOf(
+                floatArrayOf(20f, 20f, 12.5f),
+                floatArrayOf(11f, 26f, 9.5f),
+                floatArrayOf(29f, 26f, 9.5f),
+                floatArrayOf(20f, 31f, 10.5f),
+                floatArrayOf(14f, 16f, 7.5f),
+                floatArrayOf(27f, 15f, 7f),
+            )
+        } else {
+            arrayOf(
+                floatArrayOf(18f, 17f, 10.5f),
+                floatArrayOf(10f, 23f, 8f),
+                floatArrayOf(26f, 23f, 8f),
+                floatArrayOf(18f, 28f, 9f),
+            )
+        }
+        for (p in blobs) {
+            b.discf(p[0], p[1] + 1.4f, p[2], Palette.CANOPY_DARK, 0.9f)
+        }
+        for (p in blobs) {
+            b.discf(p[0], p[1], p[2], Palette.CANOPY)
+        }
+        for (p in blobs) {
+            b.discf(p[0] - p[2] * 0.35f, p[1] - p[2] * 0.4f, p[2] * 0.55f, Palette.CANOPY_LIGHT, 0.75f)
+        }
+        if (near) {
+            // Golden-angle speckle: leaf highlights scattered over the mass.
+            for (i in 0 until 16) {
+                val a = i * 2.399963f
+                val r = 1.6f + (i % 5) * 1.9f
+                val x = 20f + cos(a) * r * 1.7f
+                val y = 23f + sin(a) * r
+                b.discf(x, y, 1.1f, Palette.jitter(Palette.CANOPY_LIGHT, 0.12f, i), 0.55f)
+            }
+        }
+        return b
+    }
+
+    /** A low hedge that sits on the grass line in front of the trees. */
+    private fun bush(): SpriteBrush {
+        val b = SpriteBrush(22, 14)
+        val blobs = arrayOf(
+            floatArrayOf(6f, 9f, 5f),
+            floatArrayOf(12f, 7f, 6f),
+            floatArrayOf(17f, 9.5f, 4.5f),
+        )
+        for (p in blobs) b.discf(p[0], p[1] + 1f, p[2], Palette.CANOPY_DARK, 0.85f)
+        for (p in blobs) b.discf(p[0], p[1], p[2], Palette.CANOPY)
+        for (p in blobs) b.discf(p[0] - 1.4f, p[1] - 1.8f, p[2] * 0.5f, Palette.CANOPY_LIGHT, 0.7f)
+        b.ellipsef(11f, 13f, 9.5f, 1.4f, Palette.GRASS_DARK, 0.5f)
+        return b
+    }
+
+    /** A tuft of blades: scattered along the grass edge so the ground line is not ruler-straight. */
+    private fun grassTuft(): SpriteBrush {
+        val b = SpriteBrush(14, 12)
+        b.ellipsef(7f, 11f, 5.4f, 1.6f, Palette.GRASS_DARK, 0.7f)
+        val blades = arrayOf(
+            floatArrayOf(3.2f, 1f, 4.6f),
+            floatArrayOf(5.4f, 0.6f, 6.4f),
+            floatArrayOf(7.2f, 1.4f, 5.2f),
+            floatArrayOf(9.4f, 0.8f, 6.6f),
+            floatArrayOf(11.4f, 2f, 4.4f),
+        )
+        for ((index, p) in blades.withIndex()) {
+            val baseX = p[0]
+            val tipY = 11f - p[2]
+            val curve = if (index % 2 == 0) -1.4f else 1.4f
+            b.capsule(baseX, 11.4f, baseX + curve * 0.5f, tipY + 1.6f, 1.1f, Palette.GRASS)
+            b.capsule(baseX + curve * 0.5f, tipY + 1.6f, baseX + curve, tipY, 0.55f, Palette.GRASS_LIGHT)
+        }
+        return b
+    }
+
+    /** A small field flower dotted through the grass. */
+    private fun fieldFlower(): SpriteBrush {
+        val b = SpriteBrush(10, 13)
+        b.capsule(5f, 12.4f, 4.6f, 5.4f, 0.8f, Palette.GRASS_DARK)
+        b.ellipsef(3.1f, 9.4f, 1.7f, 0.9f, Palette.LEAF)
+        b.ellipsef(6.9f, 7.6f, 1.7f, 0.9f, Palette.LEAF)
+        val petals = arrayOf(
+            floatArrayOf(4.6f, 1.6f),
+            floatArrayOf(7.4f, 3.2f),
+            floatArrayOf(6.2f, 6.2f),
+            floatArrayOf(3.0f, 6.0f),
+            floatArrayOf(2.0f, 3.2f),
+        )
+        for (p in petals) b.discf(p[0], p[1], 1.7f, Palette.PETAL)
+        b.discf(4.8f, 4.0f, 1.5f, Palette.WHITE)
+        b.discf(4.8f, 4.0f, 0.7f, Palette.PETAL_DARK, 0.8f)
+        return b
+    }
+
+    /** A stone half-sunk into the grass. */
+    private fun rock(): SpriteBrush {
+        val b = SpriteBrush(14, 10)
+        b.ellipsef(7f, 7f, 6f, 3.4f, Palette.STONE_DARK)
+        b.ellipsef(6.4f, 6.2f, 5f, 2.8f, Palette.STONE)
+        b.ellipsef(4.8f, 5.2f, 2.4f, 1.1f, Palette.BONE_SHADE, 0.6f)
+        b.ellipsef(7f, 9.2f, 6.2f, 1.2f, Palette.GRASS_DARK, 0.5f)
+        return b
+    }
+
+    /**
+     * The sky as a one-column blend, stretched over the whole width: three stops from a
+     * deep zenith to a hazy horizon. Baked at four texels per unit, the steps are invisible.
+     */
+    private fun skyBlend(): SpriteBrush {
+        val b = SpriteBrush(4, 128)
+        b.gradient(0f, 0f, 4f, 60f, Palette.SKY_HIGH, Palette.SKY_MID)
+        b.gradient(0f, 60f, 4f, 46f, Palette.SKY_MID, Palette.SKY_LOW)
+        b.gradient(0f, 106f, 4f, 22f, Palette.SKY_LOW, Palette.SKY_HAZE)
+        return b
+    }
+
+    /** The soil under the grass: a dark band that only ever gets stretched sideways. */
+    private fun soilBlend(): SpriteBrush {
+        val b = SpriteBrush(4, 24)
+        b.gradient(0f, 0f, 4f, 24f, Palette.SOIL, Palette.SOIL_DARK)
         return b
     }
 }

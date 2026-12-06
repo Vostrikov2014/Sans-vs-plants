@@ -85,8 +85,8 @@ class LastBreathRuleTest {
         sim.start()
         val enemy = sim.spawnOne(EnemyKind.SNAPPER, hp = 1000f, contactDamage = 1)
 
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         sim.makePlayerUntouchable()
         sim.freeze(enemy, sim.player.x, sim.player.y)
         val rec = Recorder(sim)
@@ -107,8 +107,8 @@ class LastBreathRuleTest {
         val sim = testSim()
         sim.start()
         val enemy = sim.spawnOne(EnemyKind.SNAPPER, hp = 1000f, contactDamage = 1)
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         sim.freeze(enemy, sim.player.x, sim.player.y, hp = 1000f)
         val rec = Recorder(sim)
 

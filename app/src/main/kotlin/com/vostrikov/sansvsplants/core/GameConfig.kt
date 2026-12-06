@@ -7,7 +7,7 @@ import kotlin.math.hypot
  * Everything that can be tuned about the fight lives here: no magic numbers are
  * duplicated inside the simulation, and a test can build its own variant.
  *
- * Units: the world is expressed in reference pixels of a 360-unit-wide portrait
+ * Units: the world is expressed in reference pixels of a 240-unit-tall landscape
  * viewport (see [ViewLayout]), time is in seconds.
  */
 data class GameConfig(
@@ -18,31 +18,116 @@ data class GameConfig(
     val firstHitInvulnerability: Float = 2.1f,
     val firstHitSpeedBonus: Float = 1.18f,
     val firstHitDamageBonus: Float = 1.35f,
+
+    // --- Feet on the grass: walking, jumping, dodging -------------------------
+    /**
+     * Sans does not hover any more: he stands on the grass and only leaves it when the
+     * player asks for a jump, so [gravity] is what brings him back down.
+     */
+    val gravity: Float = 1050f,
+
+    /** The upward impulse of a jump; the apex is jumpSpeed^2 / (2 * gravity). */
+    val jumpSpeed: Float = 400f,
+
+    /** Releasing the button early shortens the rise, but never below this much of it. */
+    val jumpMinHold: Float = 0.09f,
+    val jumpCutFactor: Float = 0.45f,
+
+    /** A press that lands this close before the feet touch down still jumps. */
+    val jumpBufferWindow: Float = 0.12f,
+
+    /** Stepping off a height does not cancel the jump for this long. */
+    val coyoteTime: Float = 0.1f,
+
+    /**
+     * How far above the grass line Sans' body centre sits while he stands. Sixteen is the
+     * exact half-height of the 26-unit body drawn at its 1.25 scale, so the slippers land on
+     * the drawn grass edge instead of floating above it or sinking through it.
+     */
+    val playerStandHeight: Float = 16f,
+
+    /**
+     * The dodge: a short, flat burst sideways that passes through a projectile. It is
+     * the answer to anything a single jump cannot clear, and it is on a cooldown.
+     */
+    val dashSpeed: Float = 470f,
+    val dashDuration: Float = 0.15f,
+    val dashCooldown: Float = 1.1f,
+
+    /** How long the dodge makes him untouchable: a little past the burst itself. */
+    val dashInvulnerability: Float = 0.2f,
+
+    /** A hit tops the gauge up as a bonus; it is not the way into the blue form. */
     val firstHitRefillAttention: Boolean = true,
 
     // --- Attention points: the fuel of the second (blue) form ---------------
     val maxAttention: Float = 100f,
-    val modeEnterCost: Float = 45f,
+
+    /**
+     * A run starts with a charged gauge. Being hit is not the way into the second
+     * form: the player may switch the moment they want it.
+     */
+    val initialAttention: Float = 100f,
+
+    /** What entering the blue form takes off the gauge: a toll, never a lock. */
+    val modeEnterCost: Float = 20f,
     val modeDrainPerSecond: Float = 9f,
+
+    /**
+     * Attention comes back on its own while the white form is up, so the gauge refills
+     * through fighting and waiting, not only through damage taken.
+     */
+    val attentionRegenPerSecond: Float = 8f,
+
+    /** Neither transition may be repeated instantly: it stops a mode flicker. */
+    val modeSwitchCooldown: Float = 0.4f,
+
     val attentionPerWhiteDamage: Float = 0.62f,
     val attentionPerBlueDamage: Float = 0.34f,
     val attentionPerKill: Float = 7f,
 
-    // --- Bone throw (mode 1): flies out, then comes back to the hand ---------
-    val boneThrowCooldown: Float = 0.42f,
+    // --- Bone melee: how Sans actually fights --------------------------------
+    val swingDamageWhite: Float = 11f,
+    val swingDamageBlue: Float = 8f,
+    /** Distance from Sans' centre to the far edge of the arc. */
+    val swingRange: Float = 46f,
+    /** Total angle of the arc, radians; the target must sit inside it. */
+    val swingArc: Float = 2.27f,
+    val swingWindup: Float = 0.07f,
+    val swingActive: Float = 0.10f,
+    val swingRecovery: Float = 0.15f,
+    /** Idle time between two swings when the button is held down. */
+    val swingCooldown: Float = 0.26f,
+    /** The third swing of a chain: heavier, wider, and it ends the chain. */
+    val swingFinisherMultiplier: Float = 1.7f,
+    val swingFinisherArc: Float = 3.14f,
+    /** How long a landed hit keeps the chain alive for the next swing. */
+    val swingChainWindow: Float = 0.62f,
+    /** Sans steps forward when he swings: it extends the reach and sells the weight. */
+    val swingLunge: Float = 14f,
+    /** A hit plant is shoved away by this much, which spaces out a crowd. */
+    val swingKnockback: Float = 42f,
+    /** Movement is dialled down while a swing runs, so attacking is a commitment. */
+    val swingMoveWindup: Float = 0.45f,
+    val swingMoveActive: Float = 0.7f,
+    val swingMoveRecovery: Float = 0.4f,
+    /** The blue read: a plant caught holding still takes this much more and is stunned. */
+    val blueStationaryMultiplier: Float = 2.6f,
+    val blueStationaryStun: Float = 0.45f,
+
+    // --- Bone throw: the ability of the first (white) mode -------------------
+    /** The bone leaves the hand, so the melee is locked out until it comes back. */
+    val boneThrowCooldown: Float = 1.8f,
     val boneLaunchSpeed: Float = 250f,
     val boneReturnDistance: Float = 118f,
     val boneMaxOutTime: Float = 0.52f,
     val boneReturnAcceleration: Float = 900f,
     val boneMaxReturnSpeed: Float = 430f,
     val boneLifetime: Float = 2.4f,
-    val boneDamageWhite: Float = 9f,
-    val boneDamageBlue: Float = 7f,
-    val boneBlueStationaryMultiplier: Float = 2.6f,
-    val boneBlueStun: Float = 0.45f,
+    val boneDamageWhite: Float = 14f,
     val boneRadius: Float = 5f,
 
-    // --- Gaster blaster (mode 2): floating skull that fires a blue beam ------
+    // --- Gaster blaster (second form): floating skull that fires a blue beam --
     val blasterCooldown: Float = 1.05f,
     val blasterAttentionCost: Float = 18f,
     val blasterChargeTime: Float = 0.5f,
@@ -64,29 +149,49 @@ data class GameConfig(
     val comboWindow: Float = 3.4f,
     val enemySpawnGrace: Float = 0.55f,
     val telegraphTime: Float = 0.36f,
+
+    /** World units per full walk cycle; the leg animation is locked to real speed. */
+    val walkStrideLength: Float = 34f,
 ) {
     companion object {
         val Default = GameConfig()
     }
 }
 
-/** Geometry of the portrait play field; shared by the simulation and renderer. */
+/**
+ * Geometry of the landscape play field; shared by the simulation and renderer.
+ *
+ * The field is a side-view world: the grass line sits at [GROUND], the plants hold the
+ * right-hand band, and the strip on the far right belongs to the thumb buttons. Because
+ * Sans stands on the ground instead of hovering, the arena box is no longer the space he
+ * can fly through but the vertical reach of a jump above the grass — everything a plant
+ * row does has to be answered by jumping or dodging rather than by floating out of it.
+ */
 object ViewLayout {
-    /** Fixed logical width; the height follows the real device aspect ratio. */
-    const val REFERENCE_WIDTH = 360f
+    /** Fixed logical height; the width follows the real device aspect ratio. */
+    const val REFERENCE_HEIGHT = 240f
 
-    /** Top of the band where plants hover, as a fraction of the view height. */
-    const val ENEMY_BAND_TOP = 0.115f
-    const val ENEMY_BAND_BOTTOM = 0.34f
+    /** Neutral 2:1 viewport used by the tests and before the first resize. */
+    const val DEFAULT_WIDTH = REFERENCE_HEIGHT * 2f
 
-    /** The battle board Sans moves inside: [left, top, right, bottom] fractions. */
-    const val ARENA_LEFT = 0.055f
-    const val ARENA_TOP = 0.40f
-    const val ARENA_RIGHT = 0.945f
-    const val ARENA_BOTTOM = 0.735f
+    /** Left and right edges of the band the plants stand in. */
+    const val ENEMY_BAND_LEFT = 0.44f
+    const val ENEMY_BAND_RIGHT = 0.685f
 
-    /** Height reserved for the touch controls under the arena. */
-    const val CONTROLS_TOP = 0.75f
+    /** The grass surface feet rest on, as a fraction of the view height. */
+    const val GROUND = 0.90f
+
+    /** The jump-reachable air band: [left, top, right, bottom] fractions. */
+    const val ARENA_LEFT = 0.03f
+    const val ARENA_TOP = 0.42f
+    const val ARENA_RIGHT = 0.70f
+    const val ARENA_BOTTOM = GROUND
+
+    /** Left edge of the control column: everything right of the board. */
+    const val CONTROLS_LEFT = 0.71f
+
+    /** Sans starts on the left third so the first swing has to be walked into. */
+    const val PLAYER_START_X = 0.14f
 }
 
 /** Rectangle of the battle board in world units for a given view height. */
@@ -95,6 +200,15 @@ data class Arena(val left: Float, val top: Float, val right: Float, val bottom: 
     val height: Float get() = bottom - top
     val centerX: Float get() = (left + right) * 0.5f
     val centerY: Float get() = (top + bottom) * 0.5f
+
+    /** The grass surface: the bottom edge of the field is what feet rest on. */
+    val groundY: Float get() = bottom
+
+    /** Body centre of a Sans standing on the grass. */
+    fun standY(standHeight: Float): Float = bottom - standHeight
+
+    /** The highest a body centre may go: a plant row above this cannot be reached. */
+    fun ceilingY(radius: Float): Float = top + radius
 
     fun clampX(v: Float) = v.coerceIn(left, right)
     fun clampY(v: Float) = v.coerceIn(top, bottom)

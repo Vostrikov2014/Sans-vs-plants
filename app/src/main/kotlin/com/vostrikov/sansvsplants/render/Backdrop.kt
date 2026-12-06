@@ -2,23 +2,54 @@ package com.vostrikov.sansvsplants.render
 
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
+import com.badlogic.gdx.graphics.g2d.TextureRegion
 import com.badlogic.gdx.math.MathUtils
 import kotlin.math.sin
 
 /**
- * The menu background: night sky, snowfield silhouettes, drifting motes.
- * Deliberately cheap — a handful of flat quads and one small particle shower,
- * so the menus start instantly and use no assets.
+ * The menu background: the same open-air meadow the fight takes place in, seen wider and
+ * quieter. Deliberately cheap - one baked sky column, one sun, a handful of tree, bush and
+ * tuft sprites along two depth lines - so the menus start instantly and use no assets.
  */
 class Backdrop(private val atlas: ArtAtlas) {
 
     private class Mote(var x: Float, var y: Float, var speed: Float, var size: Float, var drift: Float, var phase: Float)
 
+    /** One scattered prop: a horizontal position, a size and a wind offset. */
+    private class Prop(val nx: Float, val ny: Float, val scale: Float, val phase: Float)
+
     private val motes = ArrayList<Mote>(80)
+    private val clouds = ArrayList<Prop>(5)
+    private val trees = ArrayList<Prop>(12)
+    private val bushes = ArrayList<Prop>(8)
+    private val tufts = ArrayList<Prop>(22)
+    private val blooms = ArrayList<Prop>(9)
     private var viewWidth = 360f
     private var viewHeight = 640f
     private var time = 0f
     private val tint = Color(1f, 1f, 1f, 1f)
+
+    init {
+        val scatter = kotlin.random.Random(0x5EED)
+        fun fill(target: ArrayList<Prop>, count: Int, from: Float, to: Float, low: Float, high: Float) {
+            val step = (to - from) / count
+            repeat(count) { index ->
+                target.add(
+                    Prop(
+                        nx = from + step * index + scatter.nextFloat() * step * 0.8f,
+                        ny = low + scatter.nextFloat() * (high - low),
+                        scale = 0.75f + scatter.nextFloat() * 0.6f,
+                        phase = scatter.nextFloat() * 6.28f,
+                    )
+                )
+            }
+        }
+        fill(clouds, 5, -0.05f, 1.05f, 0f, 1f)
+        fill(trees, 12, -0.03f, 1.03f, 0f, 1f)
+        fill(bushes, 8, -0.02f, 1.02f, 0f, 1f)
+        fill(tufts, 22, -0.02f, 1.02f, 0f, 1f)
+        fill(blooms, 9, 0f, 1f, 0f, 1f)
+    }
 
     fun resize(width: Float, height: Float) {
         val first = motes.isEmpty()
@@ -55,37 +86,99 @@ class Backdrop(private val atlas: ArtAtlas) {
     }
 
     fun draw(batch: SpriteBatch) {
-        val horizon = viewHeight * 0.74f
-        solid(batch, 0f, 0f, viewWidth, viewHeight, SKY_TOP)
-        solid(batch, 0f, viewHeight * 0.30f, viewWidth, viewHeight * 0.44f, SKY_MID)
-        solid(batch, 0f, horizon - 40f, viewWidth, viewHeight - horizon + 40f, GROUND)
+        val b = batch
+        val ground = viewHeight * 0.86f
+        val horizon = ground - viewHeight * 0.26f
 
-        // Rolling snow hills on the horizon.
-        var index = 0
-        while (index < 9) {
-            val cx = (index / 8f) * viewWidth + sin(index * 1.9f) * 16f
-            val radius = 34f + sin(index * 2.7f) * 14f
-            tint.set(HILL)
-            tint.a = 1f
-            batch.color = tint
-            batch.draw(atlas.region(Art.PIXEL), cx - radius, horizon - radius * 0.45f, radius * 2f, radius * 0.9f)
-            index++
+        // Sky and sun.
+        b.color = Color.WHITE
+        b.draw(atlas.region(Art.SKY), 0f, 0f, viewWidth, ground)
+        val sun = viewHeight * 0.44f
+        b.draw(atlas.region(Art.SUN), viewWidth * 0.76f - sun * 0.5f, viewHeight * 0.10f, sun, sun)
+        tint.set(Palette.WHITE)
+        tint.a = 0.32f + 0.05f * sin(time * 0.7f)
+        b.color = tint
+        val halo = sun * 2.3f
+        b.draw(atlas.region(Art.GLOW_WHITE), viewWidth * 0.76f - halo * 0.5f, viewHeight * 0.10f + sun * 0.5f - halo * 0.5f, halo, halo)
+
+        // Clouds, each on its own slow lap around the sky.
+        val cloud = atlas.region(Art.CLOUD)
+        for (c in clouds) {
+            val w = viewHeight * 0.40f * c.scale
+            val h = w * (cloud.regionHeight.toFloat() / cloud.regionWidth.toFloat())
+            val wrapped = ((c.nx + time * 0.004f) % 1.2f) * (viewWidth + w * 2f) - w
+            tint.set(Palette.WHITE)
+            tint.a = 0.86f
+            b.color = tint
+            b.draw(cloud, wrapped, viewHeight * (0.02f + c.phase * 0.028f), w, h)
         }
-        solid(batch, 0f, horizon, viewWidth, viewHeight - horizon, GROUND)
 
-        // Motes, brighter near the top.
+        // Tree line on the far edge, then the meadow it stands in.
+        drawRow(b, atlas.region(Art.TREE_FAR), trees, horizon, viewHeight * 0.15f, Palette.HILL, 0.9f, 1f)
+        b.color = Palette.GRASS_DARK
+        b.draw(atlas.region(Art.PIXEL), 0f, horizon, viewWidth, ground - horizon + 1f)
+        tint.set(Palette.GRASS)
+        tint.a = 0.55f
+        b.color = tint
+        b.draw(atlas.region(Art.PIXEL), 0f, horizon + (ground - horizon) * 0.4f, viewWidth, (ground - horizon) * 0.6f + 1f)
+        drawRow(b, atlas.region(Art.TREE_NEAR), bushes, ground, viewHeight * 0.11f, Palette.CANOPY, 1f, 1f)
+        drawRow(b, atlas.region(Art.BUSH), blooms, ground, viewHeight * 0.05f, Palette.CANOPY_LIGHT, 0.95f, 1f)
+
+        // The grass lip and the soil below it: the same cut edge the battle draws.
+        b.color = Palette.GRASS
+        b.draw(atlas.region(Art.PIXEL), 0f, ground - viewHeight * 0.018f, viewWidth, viewHeight * 0.03f)
+        b.color = Color.WHITE
+        b.draw(atlas.region(Art.SOIL), 0f, ground, viewWidth, viewHeight - ground + 1f)
+        drawRow(b, atlas.region(Art.GRASS), tufts, ground + viewHeight * 0.012f, viewHeight * 0.035f, Palette.GRASS_LIGHT, 1f, 1f)
+
+        // Pollen drifting across the whole frame.
+        val dust = atlas.region(Art.DUST)
+        tint.set(0.98f, 0.95f, 0.8f, 1f)
         for (m in motes) {
-            tint.set(SNOW)
-            tint.a = if (m.y < horizon * 0.6f) 0.5f else 0.22f
-            solid(batch, m.x, m.y, m.size, m.size, tint)
+            tint.a = if (m.y < horizon) 0.42f else 0.24f
+            b.color = tint
+            b.draw(dust, m.x, m.y, m.size, m.size)
         }
 
-        // Slow aurora band for a bit of colour without any texture.
-        tint.set(AURORA)
-        tint.a = 0.10f + 0.05f * sin(time * 0.6f)
-        solid(batch, 0f, viewHeight * 0.10f, viewWidth, viewHeight * 0.14f, tint)
-        tint.a = 0.07f + 0.04f * sin(time * 0.43f + 2f)
-        solid(batch, 0f, viewHeight * 0.18f, viewWidth, viewHeight * 0.10f, tint)
+        // Warm haze along the horizon instead of the old aurora: it is daylight now.
+        tint.set(Palette.SUN_GLOW)
+        tint.a = 0.10f + 0.04f * sin(time * 0.5f)
+        b.color = tint
+        b.draw(atlas.region(Art.PIXEL), 0f, horizon - viewHeight * 0.05f, viewWidth, viewHeight * 0.10f)
+        b.color = Color.WHITE
+    }
+
+    /**
+     * A row of props standing with their base around [baseY], each [unit] tall and swaying
+     * out of step with its neighbours. A prop's own ny lifts it up the meadow, which is what
+     * makes a single band of sprites read as a field that recedes.
+     */
+    private fun drawRow(
+        batch: SpriteBatch,
+        region: TextureRegion,
+        row: ArrayList<Prop>,
+        baseY: Float,
+        unit: Float,
+        shade: Color,
+        alpha: Float,
+        size: Float,
+    ) {
+        val aspect = region.regionWidth.toFloat() / region.regionHeight.toFloat()
+        for (p in row) {
+            val h = unit * size * p.scale
+            val w = h * aspect
+            val y = baseY - p.ny * unit * 0.35f
+            tint.set(shade)
+            tint.a = alpha
+            batch.color = tint
+            batch.draw(
+                region,
+                p.nx * viewWidth - w * 0.5f, y - h,
+                w * 0.5f, h * 0.9f,
+                w, h, 1f, 1f,
+                sin(time * 1.1f + p.phase) * 1.6f,
+            )
+        }
         batch.color = Color.WHITE
     }
 
@@ -104,12 +197,6 @@ class Backdrop(private val atlas: ArtAtlas) {
     }
 
     companion object {
-        private val SKY_TOP = Color(0.035f, 0.035f, 0.075f, 1f)
-        private val SKY_MID = Color(0.055f, 0.07f, 0.13f, 1f)
-        private val GROUND = Color(0.075f, 0.10f, 0.14f, 1f)
-        private val HILL = Color(0.10f, 0.14f, 0.19f, 1f)
-        private val SNOW = Color(0.85f, 0.92f, 1f, 1f)
-        private val AURORA = Color(0.25f, 0.6f, 1f, 1f)
         private val BLACK = Color(0f, 0f, 0f, 1f)
     }
 }

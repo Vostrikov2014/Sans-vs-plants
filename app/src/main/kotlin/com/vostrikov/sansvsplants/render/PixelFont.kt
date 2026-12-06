@@ -14,6 +14,10 @@ import com.badlogic.gdx.utils.Disposable
  * and would have to be shipped as an asset. Instead every glyph is declared as
  * 35 bits and baked into one texture, so text stays sharp at any size and can be
  * tinted per draw call.
+ *
+ * The table covers Latin, digits, punctuation, the game symbols and the whole
+ * uppercase Cyrillic alphabet: the interface is Russian and set in capitals, and
+ * [glyphFor] folds lowercase onto uppercase, so one row of letters serves both.
  */
 class PixelFont : Disposable {
 
@@ -63,6 +67,18 @@ class PixelFont : Disposable {
     fun width(text: String, pixel: Float): Float = text.length * (GLYPH_WIDTH + 1) * pixel
 
     fun height(pixel: Float): Float = GLYPH_HEIGHT * pixel
+
+    /**
+     * The largest pixel size up to [preferred] at which [text] still fits [maxWidth].
+     * Russian words are longer than the English ones the layout was drawn for, so the
+     * fixed-size slots ask the font to shrink instead of clipping the text.
+     */
+    fun fitPixel(text: String, maxWidth: Float, preferred: Float): Float {
+        if (text.isEmpty()) return preferred
+        val perChar = (GLYPH_WIDTH + 1).toFloat()
+        val allowed = maxWidth / (text.length * perChar)
+        return if (allowed < preferred) allowed.coerceAtLeast(0f) else preferred
+    }
 
     /**
      * Draws [text] with its top-left corner (or top-center / top-right for the
@@ -175,6 +191,40 @@ class PixelFont : Disposable {
             'X' to row("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
             'Y' to row("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
             'Z' to row("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+            // --- Cyrillic: uppercase only, lowercase folds onto it in glyphFor ---
+            'А' to row("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+            'Б' to row("11110", "10000", "10000", "11110", "10001", "10001", "11110"),
+            'В' to row("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+            'Г' to row("11111", "10000", "10000", "10000", "10000", "10000", "10000"),
+            'Д' to row("00100", "01010", "01010", "01010", "01010", "11111", "10001"),
+            'Е' to row("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+            'Ё' to row("01010", ".....", "11111", "10000", "11110", "10000", "11111"),
+            'Ж' to row("10001", "10001", "10101", "11111", "10101", "10001", "10001"),
+            'З' to row("01110", "10001", "00001", "00110", "00001", "10001", "01110"),
+            'И' to row("10001", "10011", "10101", "11001", "10001", "10001", "10001"),
+            'Й' to row("01010", "10001", "10011", "10101", "11001", "10001", "10001"),
+            'К' to row("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+            'Л' to row("00110", "01010", "01010", "10010", "10010", "10010", "10011"),
+            'М' to row("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+            'Н' to row("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+            'О' to row("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+            'П' to row("11111", "10001", "10001", "10001", "10001", "10001", "10001"),
+            'Р' to row("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+            'С' to row("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+            'Т' to row("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+            'У' to row("10001", "10001", "01010", "00100", "00100", "01000", "10000"),
+            'Ф' to row("00100", "01110", "10001", "11111", "10001", "01110", "00100"),
+            'Х' to row("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+            'Ц' to row("10001", "10011", "10101", "11001", "10001", "11111", "00010"),
+            'Ч' to row("10001", "10001", "01001", "00101", "11111", "00100", "00100"),
+            'Ш' to row("10101", "10101", "10101", "10101", "10101", "10101", "11111"),
+            'Щ' to row("10101", "10101", "10101", "10101", "10101", "11111", "00010"),
+            'Ъ' to row("11111", "10000", "10000", "11110", "10001", "10001", "11110"),
+            'Ы' to row("10000", "10000", "10000", "11111", "10001", "10001", "11111"),
+            'Ь' to row("10000", "10000", "10000", "11110", "10001", "10001", "11110"),
+            'Э' to row("11111", "00001", "00001", "01111", "00001", "00001", "11111"),
+            'Ю' to row("10111", "10101", "10101", "11111", "10101", "10101", "10111"),
+            'Я' to row("01110", "10001", "10001", "01110", "00110", "01100", "10000"),
             '0' to row("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
             '1' to row("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
             '2' to row("01110", "10001", "00001", "00110", "01000", "10001", "11111"),
@@ -221,6 +271,17 @@ class PixelFont : Disposable {
             '●' to row(".....", ".....", "01110", "11111", "01110", ".....", "....."),
             '×' to row(".....", "10001", "01010", "00100", "01010", "10001", "....."),
         )
+
+        /**
+         * Whether [char] can be drawn at all, exactly the way [glyphFor] resolves it.
+         * Used by the localization test: a missing glyph is invisible on screen, which
+         * is the worst possible bug for a player who cannot read their own language.
+         */
+        internal fun isSupported(char: Char): Boolean =
+            GLYPHS.containsKey(char) || GLYPHS.containsKey(char.uppercaseChar())
+
+        /** Every character the font can render, for the localization test. */
+        internal val supportedChars: Set<Char> get() = GLYPHS.keys
 
         /**
          * Joins seven five-character rows and accepts both '0'/'1' and '.'/'#'.

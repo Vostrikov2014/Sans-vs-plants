@@ -11,7 +11,7 @@ import kotlin.math.sin
 /**
  * A small software synthesiser that streams the entire soundtrack and every
  * sound effect. The project ships no audio files: music comes from the patterns
- * in [MusicLibrary] (original compositions written for this game) and effects
+ * in [MusicLibrary] (Megalovania plus the original cues around it) and effects
  * are shaped from oscillators and noise. Streaming gives two things a game like
  * this needs — the "last breath" theme can cut in on the exact frame the hit
  * lands, and there is zero loading time.
@@ -19,6 +19,15 @@ import kotlin.math.sin
  * Threading: one dedicated audio thread owns the sequencer and the voice pool.
  * The render thread only appends commands to a concurrent queue, so nothing is
  * ever locked while samples are produced.
+ *
+ * Signal chain, in the order a block is built:
+ *   1. [renderMusic] schedules the notes of the cue, scaled by its level;
+ *   2. [renderVoices] mixes every voice, band-limited at the oscillator (see
+ *      [bandLimitedPulse]) and filtered per voice;
+ *   3. [applyEcho] folds in the delay bus, damped on each repeat;
+ *   4. [applyDuck] pulls the whole block down for a beat after a hit;
+ *   5. [shapeBlock] trims the bus, blocks its DC and saturates the peaks, so a
+ *      busy frame gets compressed rather than chopped into clicks.
  */
 class AudioEngine {
 
@@ -26,7 +35,7 @@ class AudioEngine {
 
     /** One-shot sounds; each is expanded into voices in [playEffect]. */
     enum class Sfx {
-        BONE_THROW, BONE_CATCH, BONE_HIT, BONE_HIT_CRIT, BLASTER_SUMMON, BLASTER_FIRE,
+        BONE_SWING, BONE_THROW, BONE_CATCH, BONE_HIT, BONE_HIT_CRIT, BLASTER_SUMMON, BLASTER_FIRE,
         MODE_ENTER, MODE_EXIT, ENEMY_HURT, ENEMY_DIE, BULLET_DESTROY, PLAYER_HURT,
         LAST_BREATH_STING, DEATH, WAVE_CLEAR, UI_ARPEGGIO, UI_MOVE, UI_SELECT, UI_BACK,
         HEARTBEAT, HEARTBEAT_ECHO, VINE_SWEEP,
@@ -54,9 +63,14 @@ class AudioEngine {
     private val pendingEffects = java.util.concurrent.ConcurrentLinkedQueue<DeferredEffect>()
 
     /** Time-ordered one-shots so arpeggios and heartbeats can be staggered. */
-    private class DeferredEffect(val sfx: Sfx, val variation: Float, val delay: Float)
+    private class DeferredEffect(val sfx: Sfx, val variation: Float, var delay: Float)
 
-    private val voicePool = Array(32) { Voice() }
+    /**
+     * 48 rather than 32: every voice the pool cannot give away has to be stolen, and a
+     * stolen voice is a note cut off mid-cycle — one click per steal, which is what the
+     * mix used to sound like.
+     */
+    private val voicePool = Array(48) { Voice() }
     private val block = FloatArray(blockSize * 2)
 
     // Echo bus: a mono delay line folded into both channels.
@@ -65,6 +79,13 @@ class AudioEngine {
     private val echoDelaySamples = (sampleRate * 0.215f).toInt()
     private val echoFeedback = 0.30f
     private val echoMix = 0.42f
+
+    /** State of the one-pole that darkens the repeats (see [applyEcho]). */
+    private var echoState = 0f
+
+    // DC blocker state of the master stage (see [shapeBlock]).
+    private var dcPrevIn = 0f
+    private var dcPrevOut = 0f
 
     private var noiseState = 0x2545F491.toInt()
     private var elapsed = 0f
@@ -91,7 +112,7 @@ class AudioEngine {
     fun start() {
         try {
             parsedTitle = MusicLibrary.TITLE.parse()
-            parsedBattle = MusicLibrary.BATTLE.parse()
+            parsedBattle = MusicLibrary.MEGALOVANIA.parse()
             parsedLastBreath = MusicLibrary.LAST_BREATH.parse()
             parsedGameOver = MusicLibrary.GAME_OVER.parse()
             parsedVictory = MusicLibrary.VICTORY.parse()
@@ -102,6 +123,9 @@ class AudioEngine {
             running = true
             thread = Thread(::audioLoop, "sans-audio").apply {
                 isDaemon = true
+                // An audio thread that loses the CPU starves the device, and an underrun
+                // sounds exactly like the crackle the mix was blamed for.
+                priority = Thread.MAX_PRIORITY
                 start()
             }
         } catch (t: Throwable) {
@@ -169,7 +193,7 @@ class AudioEngine {
             renderVoices()
             applyEcho()
             applyDuck()
-            clampBlock()
+            shapeBlock()
             try {
                 output.writeSamples(block, 0, block.size)
             } catch (t: Throwable) {
@@ -191,9 +215,11 @@ class AudioEngine {
         while (true) {
             val effect = pendingEffects.poll() ?: break
             if (effect.delay > 0f) {
-                // Re-queue with a shortened delay; the loop runs ~85 times/s so
-                // this is precise enough for musical staggering.
-                pendingEffects.add(DeferredEffect(effect.sfx, effect.variation, effect.delay - secondsPerBlock))
+                // Re-queue the same object with a shortened delay; the loop runs ~85
+                // times/s so this is precise enough for musical staggering, and it keeps
+                // the audio thread free of the garbage a fresh object per block would add.
+                effect.delay -= secondsPerBlock
+                pendingEffects.add(effect)
             } else {
                 playEffect(effect.sfx, effect.variation)
             }
@@ -206,6 +232,9 @@ class AudioEngine {
             return
         }
         musicGain += (musicTarget - musicGain) * FADE_RATE
+        // The per-track level is what makes the last breath land harder than the fight:
+        // without it every cue would play at the same loudness whatever it declares.
+        val level = track.level
         stepFloat += secondsPerBlock / track.stepSeconds
         if (stepFloat >= track.steps) {
             stepFloat -= track.steps
@@ -224,7 +253,7 @@ class AudioEngine {
                     freqStart = event.freq,
                     freqEnd = event.freq,
                     duration = event.duration.toDouble(),
-                    gain = event.gain * musicGain,
+                    gain = event.gain * musicGain * level,
                     pan = MathUtils.random(-0.22f, 0.22f),
                     echo = part.echo,
                     attack = part.attack.toDouble(),
@@ -236,9 +265,9 @@ class AudioEngine {
                 )
             }
         }
-        if (containsStep(track.kicks, step)) drumKick(1f, 0.42f * musicGain)
-        if (containsStep(track.snares, step)) drumSnare(0.22f * musicGain)
-        if (containsStep(track.hats, step)) drumHat(0.085f * musicGain)
+        if (containsStep(track.kicks, step)) drumKick(1f, 0.42f * musicGain * level)
+        if (containsStep(track.snares, step)) drumSnare(0.22f * musicGain * level)
+        if (containsStep(track.hats, step)) drumHat(0.085f * musicGain * level)
     }
 
     private fun containsStep(steps: IntArray, step: Int): Boolean {
@@ -270,7 +299,7 @@ class AudioEngine {
             v.phase += modulated * dt
             if (v.phase >= 1f) v.phase -= floor(v.phase)
 
-            val mixed = oscillatePure(v) * (1f - v.noiseMix) + whiteNoise() * v.noiseMix
+            val mixed = oscillate(v, modulated / sampleRate) * (1f - v.noiseMix) + whiteNoise() * v.noiseMix
             // One-pole lowpass: takes the worst of the aliasing off the edges.
             v.state += (mixed - v.state) * v.filter
             val sample = v.state * envelope(v) * v.gain * if (v.isMusic) musicVolume else sfxVolume
@@ -279,7 +308,14 @@ class AudioEngine {
             val right = if (v.pan >= 0f) sample else sample * (1f - v.pan)
             block[index * 2] += left
             block[index * 2 + 1] += right
-            if (v.echo > 0f) echoBuffer[echoWrite] += sample * v.echo
+            if (v.echo > 0f) {
+                // One slot per sample. Every sample of the block used to land in the same
+                // bin, so the echo bus fired a single sum-of-512 impulse each block: a
+                // hard-clipped click on top of everything else.
+                var slot = echoWrite + index
+                if (slot >= echoBuffer.size) slot -= echoBuffer.size
+                echoBuffer[slot] += sample * v.echo
+            }
             index++
         }
     }
@@ -295,13 +331,17 @@ class AudioEngine {
         return ((v.dur + v.release - v.age) / v.release).coerceIn(0f, 1f)
     }
 
-    private fun oscillatePure(v: Voice): Float {
+    /**
+     * The wave of a voice, band-limited where it matters. [step] is the phase advance per
+     * sample (freq / sampleRate), which is exactly the width of the correction window.
+     */
+    private fun oscillate(v: Voice, step: Float): Float {
         val p = v.phase
         return when (v.wave) {
-            Wave.SQUARE -> if (p < 0.5f) 0.85f else -0.85f
-            Wave.PULSE25 -> if (p < 0.25f) 0.92f else -0.42f
+            Wave.SQUARE -> bandLimitedPulse(p, step, duty = 0.5f, high = 0.85f, low = -0.85f)
+            Wave.PULSE25 -> bandLimitedPulse(p, step, duty = 0.25f, high = 0.92f, low = -0.42f)
             Wave.TRI -> 4f * abs(p - 0.5f) - 1f
-            Wave.SAW -> 2f * p - 1f
+            Wave.SAW -> bandLimitedSaw(p, step)
             Wave.SINE -> sin(6.2832f * p)
             Wave.NOISE -> whiteNoise()
         }
@@ -320,8 +360,12 @@ class AudioEngine {
         var read = echoWrite - echoDelaySamples
         if (read < 0) read += echoBuffer.size
         for (i in 0 until blockSize) {
-            val echoed = echoBuffer[read]
+            val raw = echoBuffer[read]
             echoBuffer[read] = 0f
+            // A one-pole inside the feedback loop: each repeat loses its top end, so the
+            // tail reads as a room instead of as hiss on top of the note.
+            echoState += (raw - echoState) * ECHO_DAMP
+            val echoed = echoState
             if (echoed != 0f) {
                 block[i * 2] += echoed * echoMix
                 block[i * 2 + 1] += echoed * echoMix * 0.72f
@@ -339,10 +383,28 @@ class AudioEngine {
         for (i in block.indices) block[i] *= factor
     }
 
-    private fun clampBlock() {
+    /**
+     * Master stage. A hard clamp turns any overloaded frame into a square edge — broadband
+     * crackle exactly on the beats — so the block is saturated instead: linear below the
+     * knee, and above it a curve that approaches ±1 without ever reaching it.
+     */
+    private fun shapeBlock() {
         for (i in block.indices) {
-            val value = block[i]
-            if (value > 1f) block[i] = 1f else if (value < -1f) block[i] = -1f
+            val raw = block[i] * MASTER_GAIN
+            // The 25% pulse carries a constant offset; a DC blocker keeps it from eating
+            // the headroom the transients need.
+            val ac = raw - dcPrevIn + DC_POLE * dcPrevOut
+            dcPrevIn = raw
+            dcPrevOut = ac
+            val magnitude = abs(ac)
+            block[i] = if (magnitude <= CLIP_KNEE) {
+                ac
+            } else {
+                val over = magnitude - CLIP_KNEE
+                val span = 1f - CLIP_KNEE
+                val shaped = CLIP_KNEE + span * over / (over + span)
+                if (ac < 0f) -shaped else shaped
+            }
         }
     }
 
@@ -352,13 +414,15 @@ class AudioEngine {
 
     private fun freeVoice(): Voice {
         for (v in voicePool) if (!v.active) return v
-        // Steal whichever is closest to the end of its life.
+        // Nothing is free. A stolen voice is restarted instantly, so it stops without a
+        // fade and clicks: take whichever is quietest at this very moment, not whichever
+        // is oldest, because the click is proportional to the level being cut.
         var victim = voicePool[0]
-        var best = -Float.MAX_VALUE
+        var quietest = Float.MAX_VALUE
         for (v in voicePool) {
-            val progress = (v.age - v.dur - v.release) / (v.dur + v.release)
-            if (progress > best) {
-                best = progress
+            val level = envelope(v) * v.gain
+            if (level < quietest) {
+                quietest = level
                 victim = v
             }
         }
@@ -394,7 +458,10 @@ class AudioEngine {
         v.gain = gain
         v.pan = pan
         v.echo = echo
-        v.attack = attack.toFloat().coerceAtLeast(0.001f)
+        // A note starts at a random phase, so its first sample is not zero: an attack
+        // measured in samples would turn that jump into a click. Eight milliseconds is
+        // too short to hear as softness and long enough to hide the step.
+        v.attack = attack.toFloat().coerceAtLeast(if (music) MUSIC_MIN_ATTACK else 0.001f)
         v.release = release.toFloat().coerceAtLeast(0.01f)
         v.noiseMix = noiseMix
         v.vibrato = vibrato
@@ -417,8 +484,9 @@ class AudioEngine {
         vibrato: Float = 0f,
         bend: Float = 1f,
         filter: Float = 0.55f,
+        music: Boolean = false,
     ) = spawnVoice(
-        music = false,
+        music = music,
         wave = wave,
         freqStart = freqKhz * 1000f,
         freqEnd = endKhz * 1000f,
@@ -434,23 +502,30 @@ class AudioEngine {
         filter = filter,
     )
 
-    private fun burst(level: Float, cutoffKhz: Float, duration: Float = 0.09f, release: Float = 0.05f) =
-        tone(
-            freqKhz = cutoffKhz, endKhz = cutoffKhz * 0.25f, wave = Wave.NOISE, gain = level,
-            duration = duration, release = release, noiseMix = 1f, bend = 1.4f, filter = 0.22f,
-            pan = MathUtils.random(-0.25f, 0.25f),
-        )
+    private fun burst(
+        level: Float,
+        cutoffKhz: Float,
+        duration: Float = 0.09f,
+        release: Float = 0.05f,
+        music: Boolean = false,
+    ) = tone(
+        freqKhz = cutoffKhz, endKhz = cutoffKhz * 0.25f, wave = Wave.NOISE, gain = level,
+        duration = duration, release = release, noiseMix = 1f, bend = 1.4f, filter = 0.22f,
+        pan = MathUtils.random(-0.25f, 0.25f), music = music,
+    )
 
+    // The sequenced drums belong to the music: they follow the music volume, so muting the
+    // soundtrack does not leave a beat behind.
     private fun drumKick(pitch: Float, level: Float) =
-        tone(0.15f * pitch, 0.042f, Wave.SINE, level, duration = 0.15f, release = 0.06f, bend = 2.3f)
+        tone(0.15f * pitch, 0.042f, Wave.SINE, level, duration = 0.15f, release = 0.06f, bend = 2.3f, music = true)
 
     private fun drumSnare(level: Float) {
-        burst(level, 1.5f, duration = 0.1f, release = 0.06f)
-        tone(0.24f, 0.17f, Wave.TRI, level * 0.6f, duration = 0.08f)
+        burst(level, 1.5f, duration = 0.1f, release = 0.06f, music = true)
+        tone(0.24f, 0.17f, Wave.TRI, level * 0.6f, duration = 0.08f, music = true)
     }
 
     private fun drumHat(level: Float) =
-        burst(level, 4.2f, duration = 0.04f, release = 0.02f)
+        burst(level, 4.2f, duration = 0.04f, release = 0.02f, music = true)
 
     // ---------------------------------------------------------------------
     // Sound effects
@@ -458,6 +533,12 @@ class AudioEngine {
 
     private fun playEffect(sfx: Sfx, v: Float) {
         when (sfx) {
+            Sfx.BONE_SWING -> {
+                // The whoosh of a swing: filtered air rising through the arc, plus a
+                // low body so the finisher (higher [v]) reads as heavier.
+                tone(0.45f * v, 1.85f * v, Wave.NOISE, 0.11f, duration = 0.1f, release = 0.05f, noiseMix = 1f, bend = 0.7f, filter = 0.14f)
+                tone(0.26f * v, 0.52f * v, Wave.TRI, 0.06f, duration = 0.09f, release = 0.05f, echo = 0.1f)
+            }
             Sfx.BONE_THROW -> {
                 tone(0.42f * v, 1.1f * v, Wave.TRI, 0.16f, duration = 0.14f, bend = 0.6f, echo = 0.15f)
                 burst(0.09f, 2.4f, duration = 0.11f)
@@ -542,7 +623,79 @@ class AudioEngine {
 
         /** Exponential approach per block: ~0.1 s to cover most of a change. */
         private const val FADE_RATE = 0.14f
+
+        /** Shortest attack of a sequenced note, in seconds. */
+        private const val MUSIC_MIN_ATTACK = 0.008f
+
+        /** Trim of the master bus; the soft knee below is what makes it safe. */
+        private const val MASTER_GAIN = 1.15f
+
+        /** Level up to which the output stays linear. */
+        private const val CLIP_KNEE = 0.72f
+
+        /** One-pole of the DC blocker: ~26 Hz at 44.1 kHz. */
+        private const val DC_POLE = 0.997f
+
+        /** Damping of the echo feedback: the repeats lose their top end as they fade. */
+        private const val ECHO_DAMP = 0.42f
     }
+}
+
+// ---------------------------------------------------------------------------
+// Band-limited oscillators
+// ---------------------------------------------------------------------------
+
+/**
+ * PolyBLEP: the correction that turns a naive waveform's discontinuity into something a
+ * digital signal can carry.
+ *
+ * A raw square or saw jumps an entire amplitude in a single sample. That step is infinite
+ * harmonic content folded back over Nyquist, which is the metallic fizz every naive
+ * chiptune synth has been blamed for. The fix is to add a copy of this curve at every edge:
+ * it carries the same jump in the opposite direction, smoothed over the one sample that
+ * straddles the edge, so the two cancel and the wave passes through its midpoint there
+ * instead of leaping - exactly what an analogue output would do.
+ *
+ * [t] is the phase since the edge, in [0, 1); [step] is how far one sample moves that
+ * phase. The curve drops from +1 to -1 across the wrap, so a jump of [jump] needs a
+ * coefficient of `jump / 2` in front of it.
+ */
+internal fun polyBlep(t: Float, step: Float): Float {
+    if (step <= 0f) return 0f
+    // Past 0.4 of a period the two windows of one edge overlap and the correction starts
+    // adding energy instead of removing it; that pitch is at Nyquist anyway.
+    val w = step.coerceAtMost(0.4f)
+    if (t < w) {
+        val x = t / w
+        return x + x - x * x - 1f
+    }
+    if (t > 1f - w) {
+        val x = (t - 1f) / w
+        return x + x + x * x + 1f
+    }
+    return 0f
+}
+
+/** Sawtooth: the ramp minus the jump of two it takes at the wrap. */
+internal fun bandLimitedSaw(phase: Float, step: Float): Float =
+    (2f * phase - 1f) - polyBlep(phase, step)
+
+/**
+ * Pulse of width [duty]: [high] until [duty], [low] after it, with both edges corrected.
+ * A square is the same call with [duty] = 0.5.
+ */
+internal fun bandLimitedPulse(
+    phase: Float,
+    step: Float,
+    duty: Float,
+    high: Float,
+    low: Float,
+): Float {
+    val halfJump = (high - low) * 0.5f
+    var sinceFallingEdge = phase - duty
+    if (sinceFallingEdge < 0f) sinceFallingEdge += 1f
+    val naive = if (phase < duty) high else low
+    return naive + halfJump * polyBlep(phase, step) - halfJump * polyBlep(sinceFallingEdge, step)
 }
 
 /** One oscillator + envelope instance in the mixing pool. */

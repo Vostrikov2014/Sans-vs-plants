@@ -26,9 +26,9 @@ import kotlin.math.roundToInt
  * itself in [show]; every callback below runs on the GL thread, right before the
  * [render] of the same frame.
  *
- * The viewport keeps the logical width at [ViewLayout.REFERENCE_WIDTH] and derives
- * the height from the real aspect ratio, so the layout is identical on every phone
- * while tall screens simply get more sky.
+ * The viewport keeps the logical height at [ViewLayout.REFERENCE_HEIGHT] and derives
+ * the width from the real aspect ratio: the game is landscape, so a 20:9 phone gets a
+ * wider battlefield than a 16:9 one while the HUD and the buttons stay where they are.
  */
 abstract class BaseScreen(protected val game: SansGame) : Screen, InputProcessor {
 
@@ -38,9 +38,9 @@ abstract class BaseScreen(protected val game: SansGame) : Screen, InputProcessor
     protected val progress: Progress get() = game.progress
     protected val batch: SpriteBatch get() = game.batch
 
-    var viewWidth: Float = ViewLayout.REFERENCE_WIDTH
+    var viewWidth: Float = ViewLayout.DEFAULT_WIDTH
         private set
-    var viewHeight: Float = 640f
+    var viewHeight: Float = ViewLayout.REFERENCE_HEIGHT
         private set
 
     protected var time = 0f
@@ -62,7 +62,8 @@ abstract class BaseScreen(protected val game: SansGame) : Screen, InputProcessor
 
     final override fun resize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
-        viewHeight = (ViewLayout.REFERENCE_WIDTH * height.toFloat() / width.toFloat()).roundToInt().toFloat()
+        viewHeight = ViewLayout.REFERENCE_HEIGHT
+        viewWidth = (ViewLayout.REFERENCE_HEIGHT * width.toFloat() / height.toFloat()).roundToInt().toFloat()
         onResize()
     }
 

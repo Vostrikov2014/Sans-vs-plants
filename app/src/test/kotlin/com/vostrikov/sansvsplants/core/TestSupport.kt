@@ -18,10 +18,37 @@ internal fun testConfig() = GameConfig(
     telegraphTime = 0.05f,
 )
 
+/**
+ * The board the tests fight on: the landscape default, 480x240 logical units, so the
+ * arena runs from x 14 to 336 and y 101 to 216, the grass being the bottom edge, and the
+ * plant band from x 211 to 329.
+ */
 internal fun testSim(config: GameConfig = testConfig()): BattleSim =
     BattleSim(cfg = config, rng = Random(0x5EEDBEEFL)).apply {
-        setViewport(ViewLayout.REFERENCE_WIDTH, 640f)
+        setViewport(ViewLayout.DEFAULT_WIDTH, ViewLayout.REFERENCE_HEIGHT)
     }
+
+/**
+ * Sans's spot in a weapon rig: middle of the board, away from every clamp. The height is
+ * the one he stands at on the grass, [ViewLayout.ARENA_BOTTOM] minus
+ * [GameConfig.playerStandHeight]: a rig placed any higher starts the test airborne, and
+ * an airborne Sans neither walks nor runs his leg cycle.
+ */
+internal const val RIG_PLAYER_X = 175f
+internal const val RIG_PLAYER_Y = 200f
+
+/** A plant parked straight above him, [RIG_TARGET_GAP] units away. */
+internal const val RIG_TARGET_X = 175f
+internal const val RIG_TARGET_Y = 120f
+internal const val RIG_TARGET_GAP = RIG_PLAYER_Y - RIG_TARGET_Y
+
+/**
+ * The same plant moved into melee range: [GameConfig.swingRange] is 46 and a plant radius
+ * adds another 12.5, so a target 40 up is hit without any doubt about the arc, while
+ * [RIG_TARGET_GAP] is comfortably out of it.
+ */
+internal const val RIG_MELEE_Y = 160f
+internal const val RIG_MELEE_GAP = RIG_PLAYER_Y - RIG_MELEE_Y
 
 /** Collects the events of every step so a test can assert on the whole sequence. */
 internal class Recorder(val sim: BattleSim) {
@@ -62,6 +89,17 @@ internal class Recorder(val sim: BattleSim) {
     fun reset() {
         events.clear()
         collect()
+    }
+
+    /**
+     * Holds STRIKE for [frames] frames, which is what a thumb kept on the button
+     * does: the simulation clears its intent at the end of every update.
+     */
+    fun holdSwing(frames: Int) {
+        repeat(frames) {
+            sim.input.wantSwing = true
+            step(1)
+        }
     }
 }
 
@@ -117,11 +155,14 @@ internal fun BattleSim.spawnOne(
  * Leaves one immortal, motionless plant on the board. The wave director starts the
  * next wave as soon as the field is empty, so a test that runs for a few seconds
  * would otherwise drift into a real wave and stop being isolated.
+ *
+ * The plant sits in the middle height of the band it is meant to hold, so nothing has
+ * to drag it back once the freeze runs out.
  */
 internal fun BattleSim.withStableBoard(): Enemy {
     makePlayerUntouchable()
     val enemy = spawnOne(EnemyKind.SPROUT, hp = 100000f)
-    freeze(enemy, x = arena.centerX, y = arena.top - 70f, hp = 100000f)
+    freeze(enemy, x = viewWidthForAi() * 0.62f, y = arena.centerY, hp = 100000f)
     return enemy
 }
 

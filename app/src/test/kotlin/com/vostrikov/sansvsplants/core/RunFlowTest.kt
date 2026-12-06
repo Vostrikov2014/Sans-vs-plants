@@ -121,7 +121,7 @@ class RunFlowTest {
         val sim = testSim()
         sim.makePlayerUntouchable()
         val boss = sim.spawnOne(EnemyKind.FLOWER_KING, hp = 260f, radius = 21f)
-        sim.freeze(boss, x = 180f, y = 150f, hp = 260f)
+        sim.freeze(boss, x = RIG_TARGET_X, y = RIG_TARGET_Y, hp = 260f)
         assertTrue(sim.enemies().first().isBoss)
 
         boss.takeDamage(1_000_000f)
@@ -164,9 +164,9 @@ class RunFlowTest {
         val sim = testSim(GameConfig(hitStopDuration = 0.2f, enemySpawnGrace = 0f))
         sim.makePlayerUntouchable()
         val enemy = sim.spawnOne(EnemyKind.SPROUT, hp = 1000f)
-        sim.freeze(enemy, x = 180f, y = 300f, hp = 1000f)
-        sim.player.x = 180f
-        sim.player.y = 400f
+        sim.freeze(enemy, x = RIG_TARGET_X, y = RIG_TARGET_Y, hp = 1000f)
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
         sim.input.aimOverride = (-Math.PI / 2.0).toFloat()
         val rec = Recorder(sim)
 

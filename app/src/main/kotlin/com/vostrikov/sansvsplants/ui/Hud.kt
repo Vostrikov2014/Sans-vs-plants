@@ -19,17 +19,22 @@ import kotlin.math.sin
  * points, score, wave label, boss bar, centre toasts, pause button.
  *
  * The HUD is drawn in the same y-down reference space as the battle, so it scales
- * with the board and never needs a second camera.
+ * with the board and never needs a second camera. In landscape the logical height
+ * is fixed, so the readouts live in a strip above the board and the numbers are
+ * set smaller than they were when the board was tall.
+ *
+ * Every word comes from [Loc]; where a caption could outgrow its slot in Russian,
+ * [PixelFont.fitPixel] shrinks the glyphs instead of letting the text collide.
  */
 class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
 
     private class Toast(var text: String, val color: Color, var age: Float, val life: Float, val big: Boolean)
 
     private val toasts = ArrayList<Toast>(4)
-    private val pauseRect = UiRect(0f, 0f, 24f, 24f)
+    private val pauseRect = UiRect(0f, 0f, 22f, 22f)
 
-    private var viewWidth = ViewLayout.REFERENCE_WIDTH
-    private var viewHeight = 640f
+    private var viewWidth = ViewLayout.DEFAULT_WIDTH
+    private var viewHeight = ViewLayout.REFERENCE_HEIGHT
     private var time = 0f
 
     /** Set by the battle screen so the label and the score stay in sync. */
@@ -40,7 +45,8 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     fun resize(width: Float, height: Float) {
         viewWidth = width
         viewHeight = height
-        pauseRect.set(width - 32f, 8f, 24f, 24f)
+        // Top-right corner: above the button column, which only starts lower down.
+        pauseRect.set(width - 30f, 6f, 22f, 22f)
     }
 
     fun pauseButton(): UiRect = pauseRect
@@ -86,8 +92,8 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     private fun drawSoul(batch: SpriteBatch, sim: BattleSim) {
         val player = sim.player
         val remaining = (sim.cfg.hitsUntilDeath - player.hitsTaken).coerceAtLeast(0)
-        var x = 10f
-        val y = 10f
+        var x = 8f
+        val y = 6f
         for (index in 0 until sim.cfg.hitsUntilDeath) {
             val region = atlas.region(if (index < remaining) Art.HEART else Art.HEART_EMPTY)
             tint.set(if (index < remaining) Palette.RED else COLOR_HEART_SPENT)
@@ -97,14 +103,18 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
                 tint.a = 0.55f + 0.45f * sin(time * 6f)
             }
             val pulse = if (index == remaining - 1 && remaining == 1) 1f + sin(time * 9f) * 0.08f else 1f
-            val width = region.regionWidth * 1.25f * pulse
-            val height = region.regionHeight * 1.25f * pulse
+            val width = region.regionWidth * 1.15f * pulse
+            val height = region.regionHeight * 1.15f * pulse
             batch.color = tint
-            batch.draw(region, x, y + (region.regionHeight * 1.25f - height) * 0.5f, width, height)
+            batch.draw(region, x, y + (region.regionHeight * 1.15f - height) * 0.5f, width, height)
             x += width + 3f
         }
         batch.color = COLOR_TEXT_DIM
-        font.draw(batch, if (player.lastBreath) "LAST BREATH" else "SOUL", 10f, y + 18f, 1.1f, batch.color)
+        font.draw(
+            batch,
+            if (player.lastBreath) Loc.HUD_SOUL_LAST_BREATH else Loc.HUD_SOUL,
+            8f, y + 16f, 1.0f, batch.color,
+        )
     }
 
     // --- attention points ---------------------------------------------------
@@ -112,42 +122,47 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     private fun drawAttention(batch: SpriteBatch, sim: BattleSim) {
         val player = sim.player
         val blue = player.mode == CombatMode.BLUE
-        val barWidth = 108f
-        val x = 10f
-        val y = viewHeight * 0.0f + 42f
+        // Beside the soul pips rather than under them: the strip above the board is
+        // the only HUD space a landscape screen has.
+        val barWidth = 72f
+        val x = 54f
+        val y = 7f
         val fraction = (player.attention / sim.cfg.maxAttention).coerceIn(0f, 1f)
 
         batch.color = COLOR_BAR_BACK
-        batch.draw(atlas.region(Art.PIXEL), x, y, barWidth, 8f)
+        batch.draw(atlas.region(Art.PIXEL), x, y, barWidth, 7f)
         tint.set(if (blue) COLOR_AP_BLUE else COLOR_AP_WHITE)
         batch.color = tint
-        batch.draw(atlas.region(Art.PIXEL), x + 1f, y + 1f, (barWidth - 2f) * fraction, 6f)
+        batch.draw(atlas.region(Art.PIXEL), x + 1f, y + 1f, (barWidth - 2f) * fraction, 5f)
 
         // The threshold where the blue form becomes available.
         val threshold = sim.cfg.modeEnterCost / sim.cfg.maxAttention
         batch.color = COLOR_AP_MARK
-        batch.draw(atlas.region(Art.PIXEL), x + barWidth * threshold, y - 1f, 1f, 10f)
+        batch.draw(atlas.region(Art.PIXEL), x + barWidth * threshold, y - 1f, 1f, 9f)
 
         val ready = player.canEnterBlueMode || blue
         val label = when {
-            blue -> "BLUE"
-            ready -> "ATTENTION READY"
-            else -> "ATTENTION"
+            blue -> Loc.HUD_BLUE
+            ready -> Loc.HUD_MODE_READY
+            else -> Loc.HUD_ATTENTION
         }
         tint.set(if (ready) COLOR_AP_LABEL else COLOR_TEXT_DIM)
         if (ready && !blue) tint.a = 0.6f + 0.4f * sin(time * 8f)
         batch.color = tint
-        font.draw(batch, label, x, y + 11f, 1.1f, tint)
+        // The caption runs from the gauge to the score column on the right: it shrinks
+        // on a narrow screen rather than sliding under the numbers.
+        val labelPixel = font.fitPixel(label, viewWidth - 38f - x - 6f, 1.0f)
+        font.draw(batch, label, x, y + 10f, labelPixel, tint)
     }
 
     // --- score / combo ------------------------------------------------------
 
     private fun drawScore(batch: SpriteBatch, sim: BattleSim) {
-        val right = viewWidth - 42f
+        val right = viewWidth - 38f
         batch.color = COLOR_TEXT
-        font.draw(batch, formatScore(sim.score), right, 10f, 1.9f, COLOR_TEXT, PixelFont.Align.RIGHT, shadow = 1f)
+        font.draw(batch, formatScore(sim.score), right, 6f, 1.5f, COLOR_TEXT, PixelFont.Align.RIGHT, shadow = 1f)
         batch.color = COLOR_TEXT_DIM
-        font.draw(batch, "BEST " + formatScore(maxOf(bestScore, sim.score)), right, 26f, 1.1f, COLOR_TEXT_DIM, PixelFont.Align.RIGHT)
+        font.draw(batch, Loc.HUD_BEST + formatScore(maxOf(bestScore, sim.score)), right, 20f, 1.0f, COLOR_TEXT_DIM, PixelFont.Align.RIGHT)
 
         if (sim.combo > 1) {
             val flash = (sin(time * 12f) + 1f) * 0.5f
@@ -156,10 +171,10 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
             batch.color = tint
             font.draw(
                 batch,
-                "COMBO X" + sim.combo,
+                Loc.HUD_COMBO + sim.combo,
                 right,
-                40f,
-                1.3f + flash * 0.15f,
+                32f,
+                1.1f + flash * 0.15f,
                 tint,
                 PixelFont.Align.RIGHT,
                 shadow = 1f,
@@ -169,7 +184,7 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
             tint.set(COLOR_LAST_BREATH)
             tint.a = 0.5f + 0.5f * sin(time * 5f)
             batch.color = tint
-            font.draw(batch, "DMG x" + formatMultiplier(sim.player.damageMultiplier()), right, 56f, 1.1f, tint, PixelFont.Align.RIGHT)
+            font.draw(batch, Loc.HUD_DAMAGE + formatMultiplier(sim.player.damageMultiplier()), right, 44f, 1.0f, tint, PixelFont.Align.RIGHT)
         }
     }
 
@@ -195,31 +210,45 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     private fun drawWaveLabel(batch: SpriteBatch, sim: BattleSim) {
         val boss = sim.enemies().any { it.isBoss && it.alive }
         val label = when {
-            boss -> "FLOWER KING"
-            sim.endless -> "ENDLESS " + sim.wave
-            sim.wave >= WaveDirector.FINAL_WAVE -> "FINAL WAVE"
-            else -> "WAVE " + sim.wave + "/" + WaveDirector.FINAL_WAVE
+            boss -> Loc.HUD_KING
+            sim.endless -> Loc.HUD_ENDLESS + sim.wave
+            sim.wave >= WaveDirector.FINAL_WAVE -> Loc.HUD_FINAL_WAVE
+            else -> Loc.HUD_WAVE + sim.wave + "/" + WaveDirector.FINAL_WAVE
         }
         tint.set(if (boss) COLOR_BOSS_TEXT else COLOR_TEXT)
         if (boss) tint.a = 0.7f + 0.3f * sin(time * 7f)
         batch.color = tint
-        font.draw(batch, label, viewWidth * 0.5f, 10f, if (boss) 1.8f else 1.4f, tint, PixelFont.Align.CENTER, shadow = 1f)
+        val pixel = if (boss) 1.5f else 1.2f
+        font.draw(batch, label, boardCenterX(), 6f, pixel, tint, PixelFont.Align.CENTER, shadow = 1f)
     }
+
+    /** Middle of the playable board, away from the button column on the right. */
+    private fun boardCenterX(): Float =
+        viewWidth * (ViewLayout.ARENA_LEFT + ViewLayout.ARENA_RIGHT) * 0.5f
 
     private fun drawBossBar(batch: SpriteBatch, sim: BattleSim) {
         val boss = sim.enemies().firstOrNull { it.isBoss && it.alive && !it.dying } ?: return
-        val width = viewWidth - 80f
-        val x = 40f
-        val y = viewHeight * (ViewLayout.ENEMY_BAND_BOTTOM + 0.03f)
-        batch.color = COLOR_BAR_BACK
-        batch.draw(atlas.region(Art.PIXEL), x - 2f, y - 2f, width + 4f, 10f)
-        val fraction = boss.hpFraction()
+        val arena = sim.arena
+        val width = arena.width * 0.62f
+        val x = arena.left
+        // Sits in the gap between the HUD strip and the board, never over a plant.
+        val y = viewHeight * ViewLayout.ARENA_TOP - 11f
         val enraged = boss.phase >= 1
+        batch.color = COLOR_BAR_BACK
+        batch.draw(atlas.region(Art.PIXEL), x - 2f, y - 2f, width + 4f, 9f)
+        val fraction = boss.hpFraction()
         tint.set(if (enraged) COLOR_BOSS_BAR_ENRAGED else COLOR_BOSS_BAR)
         batch.color = tint
-        batch.draw(atlas.region(Art.PIXEL), x, y, width * fraction, 6f)
+        batch.draw(atlas.region(Art.PIXEL), x, y, width * fraction, 5f)
         batch.color = if (enraged) COLOR_BOSS_TEXT else COLOR_TEXT_DIM
-        font.draw(batch, if (enraged) "ENRAGED" else "FLOWER KING", x, y + 10f, 1.1f, batch.color)
+        font.draw(
+            batch,
+            if (enraged) Loc.HUD_ENRAGED else Loc.HUD_KING,
+            x + width + 12f,
+            y - 1f,
+            1.0f,
+            batch.color,
+        )
     }
 
     // --- pause --------------------------------------------------------------
@@ -228,14 +257,14 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         batch.color = COLOR_BAR_BACK
         batch.draw(atlas.region(Art.PIXEL), pauseRect.x, pauseRect.y, pauseRect.width, pauseRect.height)
         batch.color = COLOR_TEXT
-        val barHeight = pauseRect.height - 10f
+        val barHeight = pauseRect.height - 8f
         batch.draw(
             atlas.region(Art.PIXEL),
-            pauseRect.x + 7f, pauseRect.y + 5f, 3.5f, barHeight,
+            pauseRect.x + 6f, pauseRect.y + 4f, 3f, barHeight,
         )
         batch.draw(
             atlas.region(Art.PIXEL),
-            pauseRect.x + 14f, pauseRect.y + 5f, 3.5f, barHeight,
+            pauseRect.x + 13f, pauseRect.y + 4f, 3f, barHeight,
         )
     }
 
@@ -243,8 +272,8 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
 
     private fun drawToasts(batch: SpriteBatch) {
         if (toasts.isEmpty()) return
-        val centerX = viewWidth * 0.5f
-        var y = viewHeight * 0.30f
+        val centerX = boardCenterX()
+        var y = viewHeight * 0.32f
         for (toast in toasts) {
             val progress = toast.age / toast.life
             val alpha = when {
@@ -252,13 +281,13 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
                 progress > 0.75f -> (1f - progress) / 0.25f
                 else -> 1f
             }
-            val rise = (1f - (toast.age * 5f).coerceAtMost(1f)) * 10f
+            val rise = (1f - (toast.age * 5f).coerceAtMost(1f)) * 8f
             tint.set(toast.color)
             tint.a = alpha.coerceIn(0f, 1f)
             batch.color = tint
-            val pixel = (if (toast.big) 2.6f else 1.9f) + (1f - alpha) * 0.25f
-            font.draw(batch, toast.text, centerX, y + rise, pixel, tint, PixelFont.Align.CENTER, shadow = 1.5f, alpha = alpha)
-            y += font.height(pixel) + 8f
+            val pixel = (if (toast.big) 1.9f else 1.4f) + (1f - alpha) * 0.2f
+            font.draw(batch, toast.text, centerX, y + rise, pixel, tint, PixelFont.Align.CENTER, shadow = 1f, alpha = alpha)
+            y += font.height(pixel) + 6f
         }
     }
 
@@ -269,7 +298,7 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         batch.color = tint
         font.draw(
             batch,
-            "NEXT WAVE INCOMING",
+            Loc.HUD_NEXT_WAVE,
             sim.arena.centerX,
             sim.arena.centerY - 6f,
             1.5f,

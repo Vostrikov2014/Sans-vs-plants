@@ -19,6 +19,7 @@ import com.vostrikov.sansvsplants.render.ParticleField
 import com.vostrikov.sansvsplants.render.Palette
 import com.vostrikov.sansvsplants.render.PixelFont
 import com.vostrikov.sansvsplants.ui.Hud
+import com.vostrikov.sansvsplants.ui.Loc
 import com.vostrikov.sansvsplants.ui.TouchControls
 import com.vostrikov.sansvsplants.ui.UiRect
 import kotlin.math.abs
@@ -59,7 +60,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         sim.start()
         phase = Phase.INTRO
         phaseTimer = 1.15f
-        hud.toast("THE PLANTS ARE COMING", Palette.PETAL, duration = 1.6f, big = false)
+        hud.toast(Loc.TOAST_PLANTS_COMING, Palette.PETAL, duration = 1.6f, big = false)
     }
 
     override fun onResize() {
@@ -83,7 +84,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 phaseTimer -= dt
                 if (phaseTimer <= 0f) {
                     phase = Phase.PLAYING
-                    hud.toast("FIGHT!", COLOR_GOLD, duration = 0.9f, big = true)
+                    hud.toast(Loc.TOAST_FIGHT, COLOR_GOLD, duration = 0.9f, big = true)
                 }
             }
             Phase.PLAYING -> {
@@ -91,6 +92,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 pollKeyboard()
                 sim.update(dt)
                 controls.consumeTaps()
+                keepLastBreathTheme()
             }
             Phase.DEAD, Phase.WON -> sim.update(dt)
             Phase.PAUSED -> Unit
@@ -129,10 +131,10 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         color.a = 0.5f + 0.5f * t
         font.draw(
             batch,
-            "WAVE 1",
+            Loc.HUD_INTRO_WAVE,
             sim.arena.centerX,
-            sim.arena.centerY - 40f,
-            3.2f,
+            sim.arena.centerY - 26f,
+            2.6f,
             color,
             PixelFont.Align.CENTER,
             shadow = 2f,
@@ -145,16 +147,43 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     // Events -> sound, particles, screen feel
     // ---------------------------------------------------------------------
 
+    /**
+     * One heart left means the last breath theme, for as long as it lasts. Switching on the
+     * event alone was not enough: every path that re-requests the battle cue (a wave, a
+     * resume from the pause overlay) handed the loud fight theme back to a player on one hit.
+     */
+    private fun keepLastBreathTheme() {
+        if (!sim.player.lastBreath || !sim.player.alive) return
+        if (audio.currentTrack() != AudioEngine.Track.LAST_BREATH) {
+            audio.playTrack(AudioEngine.Track.LAST_BREATH)
+        }
+    }
+
     private fun handleEvents(events: List<BattleEvent>) {
         for (event in events) {
             val blue = sim.player.mode == CombatMode.BLUE
             when (event.type) {
                 SimEvent.BONE_THROWN -> {
-                    audio.playSfx(AudioEngine.Sfx.BONE_THROW, if (event.amount > 0.5f) 1.3f else 1f)
-                    Effects.boneTrail(atlas, field, event.x, event.y, event.amount > 0.5f)
+                    // The ability of the white form, so the sound never needs a pitch
+                    // shift for the blue mode.
+                    audio.playSfx(AudioEngine.Sfx.BONE_THROW)
+                    Effects.boneTrail(atlas, field, event.x, event.y)
                     renderer.addShake(0.7f)
                 }
+                SimEvent.BONE_SWUNG -> {
+                    // amount is the index inside the chain, so the finisher is the loudest.
+                    val index = event.amount.toInt()
+                    val finisher = index >= 2
+                    audio.playSfx(AudioEngine.Sfx.BONE_SWING, 0.9f + index * 0.16f)
+                    Effects.swing(atlas, field, event.x, event.y, sim.player.swingAngle, blue, finisher)
+                    if (finisher) renderer.addShake(1.4f)
+                }
                 SimEvent.BONE_CAUGHT -> audio.playSfx(AudioEngine.Sfx.BONE_CATCH)
+                // The melee is handed back: the renderer already shows the bone in the
+                // hand and the STRIKE button lights up, so no extra cue is needed.
+                SimEvent.BONE_BACK_IN_HAND -> Unit
+                // A chain that timed out is felt by the rhythm, not by the ears.
+                SimEvent.SWING_CHAIN_BROKEN -> Unit
                 SimEvent.BLASTER_SUMMONED -> {
                     audio.playSfx(AudioEngine.Sfx.BLASTER_SUMMON)
                     Effects.modeShift(atlas, field, event.x, event.y)
@@ -178,7 +207,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                     renderer.addShake(if (critical) 2.4f else 1.1f)
                 }
                 SimEvent.ENEMY_STUNNED -> {
-                    field.addPop(event.x, event.y - 24f, "STUN", Palette.CYAN)
+                    field.addPop(event.x, event.y - 24f, Loc.POP_STUN, Palette.CYAN)
                     audio.playSfx(AudioEngine.Sfx.MODE_ENTER, 1.5f)
                 }
                 SimEvent.ENEMY_KILLED -> {
@@ -213,12 +242,19 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                     renderer.addShake(7.5f)
                     renderer.addFlash(COLOR_DAMAGE, 0.6f)
                 }
+                // The hop and the dash are read on the board: grass comes off the ground at
+                // the feet, and the landing puff is weighted by the fall speed the sim
+                // reports. No sound - a jump happens every second, and a hiss each time is
+                // worse than silence.
+                SimEvent.PLAYER_JUMPED -> Effects.jumpOff(atlas, field, event.x, sim.arena.bottom)
+                SimEvent.PLAYER_LANDED -> Effects.landDust(atlas, field, event.x, event.y, event.amount)
+                SimEvent.PLAYER_DODGED -> Effects.dashStreak(atlas, field, event.x, event.y, event.amount)
                 SimEvent.LAST_BREATH -> {
                     audio.playTrack(AudioEngine.Track.LAST_BREATH)
                     audio.playSfx(AudioEngine.Sfx.LAST_BREATH_STING)
                     audio.playSfx(AudioEngine.Sfx.HEARTBEAT)
                     audio.playSfx(AudioEngine.Sfx.HEARTBEAT_ECHO)
-                    hud.toast("LAST BREATH", COLOR_LAST_BREATH, duration = 1.9f, big = true)
+                    hud.toast(Loc.HUD_LAST_BREATH, COLOR_LAST_BREATH, duration = 1.9f, big = true)
                     renderer.addFlash(COLOR_LAST_BREATH, 0.85f)
                     renderer.addShake(9f)
                 }
@@ -238,13 +274,13 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 SimEvent.MODE_ENTERED -> {
                     audio.playSfx(AudioEngine.Sfx.MODE_ENTER)
                     Effects.modeShift(atlas, field, event.x, event.y)
-                    hud.toast("BLUE MODE", Palette.CYAN, duration = 1.1f)
+                    hud.toast(Loc.TOAST_BLUE_MODE, Palette.CYAN, duration = 1.1f)
                     renderer.addFlash(COLOR_BEAM_FLASH, 0.35f)
                     renderer.addShake(3f)
                 }
                 SimEvent.MODE_EXITED -> {
                     audio.playSfx(AudioEngine.Sfx.MODE_EXIT)
-                    hud.toast("ATTENTION SPENT", COLOR_DIM, duration = 0.9f)
+                    hud.toast(Loc.TOAST_ATTENTION_SPENT, COLOR_DIM, duration = 0.9f)
                 }
                 SimEvent.WAVE_STARTED -> {
                     audio.playSfx(AudioEngine.Sfx.UI_ARPEGGIO)
@@ -252,11 +288,11 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 }
                 SimEvent.WAVE_CLEARED -> {
                     audio.playSfx(AudioEngine.Sfx.WAVE_CLEAR)
-                    hud.toast("WAVE CLEAR", COLOR_TEXT, duration = 1.4f, big = true)
+                    hud.toast(Loc.TOAST_WAVE_CLEAR, COLOR_TEXT, duration = 1.4f, big = true)
                 }
                 SimEvent.BOSS_PHASE_TWO -> {
                     audio.playSfx(AudioEngine.Sfx.LAST_BREATH_STING, 1.4f)
-                    hud.toast("THE KING IS ANGRY", COLOR_DANGER, duration = 1.6f, big = true)
+                    hud.toast(Loc.TOAST_KING_ANGRY, COLOR_DANGER, duration = 1.6f, big = true)
                     renderer.addFlash(COLOR_DANGER, 0.5f)
                     renderer.addShake(6f)
                 }
@@ -264,7 +300,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                     if (phase == Phase.WON) continue
                     audio.playTrack(AudioEngine.Track.VICTORY)
                     audio.playSfx(AudioEngine.Sfx.WAVE_CLEAR)
-                    hud.toast("THE FLOWER KING FALLS", COLOR_GOLD, duration = 2.2f, big = true)
+                    hud.toast(Loc.TOAST_KING_FALLS, COLOR_GOLD, duration = 2.2f, big = true)
                     renderer.addFlash(COLOR_GOLD, 0.7f)
                     renderer.addShake(6f)
                     phase = Phase.WON
@@ -287,9 +323,9 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     }
 
     private fun waveLabel(wave: Int): String = when {
-        wave >= WaveDirector.FINAL_WAVE && !sim.endless -> "FLOWER KING"
-        sim.endless -> "ENDLESS " + wave
-        else -> "WAVE " + wave
+        wave >= WaveDirector.FINAL_WAVE && !sim.endless -> Loc.HUD_KING
+        sim.endless -> Loc.HUD_ENDLESS + wave
+        else -> Loc.HUD_WAVE + wave
     }
 
     // ---------------------------------------------------------------------
@@ -309,29 +345,31 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     private fun rebuildOverlayButtons() {
         buttons.clear()
         if (!overlayOpen) return
-        val width = 224f
+        // A landscape screen is only 240 logical units tall, so the overlay is laid
+        // out in a compact column instead of the roomy portrait stack.
+        val width = 190f
         val x = (viewWidth - width) * 0.5f
-        var y = viewHeight * 0.56f
-        val step = 46f
+        var y = OVERLAY_BUTTONS_TOP
+        val step = 34f
         when (phase) {
             Phase.DEAD -> {
-                buttons.add(Button(UiRect(x, y, width, 44f), "RETRY", pixel = 2.2f) { restart() })
+                buttons.add(Button(UiRect(x, y, width, 30f), Loc.BTN_RETRY, pixel = 1.8f) { restart() })
                 y += step
-                buttons.add(Button(UiRect(x, y, width, 40f), "MAIN MENU", pixel = 1.8f) { game.showTitle() })
+                buttons.add(Button(UiRect(x, y, width, 28f), Loc.BTN_MAIN_MENU, pixel = 1.5f) { game.showTitle() })
             }
             Phase.WON -> {
-                buttons.add(Button(UiRect(x, y, width, 44f), "KEEP FIGHTING", pixel = 2.2f) { continueEndless() })
+                buttons.add(Button(UiRect(x, y, width, 30f), Loc.BTN_KEEP_FIGHTING, pixel = 1.8f) { continueEndless() })
                 y += step
-                buttons.add(Button(UiRect(x, y, width, 40f), "END RUN", pixel = 1.8f) { game.showTitle() })
+                buttons.add(Button(UiRect(x, y, width, 28f), Loc.BTN_END_RUN, pixel = 1.5f) { game.showTitle() })
                 y += step
-                buttons.add(Button(UiRect(x, y, width, 40f), "MAIN MENU", pixel = 1.8f) { game.showTitle() })
+                buttons.add(Button(UiRect(x, y, width, 28f), Loc.BTN_MAIN_MENU, pixel = 1.5f) { game.showTitle() })
             }
             Phase.PAUSED -> {
-                buttons.add(Button(UiRect(x, y, width, 44f), "RESUME", pixel = 2.2f) { resumeFight() })
+                buttons.add(Button(UiRect(x, y, width, 30f), Loc.BTN_RESUME, pixel = 1.8f) { resumeFight() })
                 y += step
-                buttons.add(Button(UiRect(x, y, width, 40f), "RESTART", pixel = 1.8f) { restart() })
+                buttons.add(Button(UiRect(x, y, width, 28f), Loc.BTN_RESTART, pixel = 1.5f) { restart() })
                 y += step
-                buttons.add(Button(UiRect(x, y, width, 40f), "MAIN MENU", pixel = 1.8f) { game.showTitle() })
+                buttons.add(Button(UiRect(x, y, width, 28f), Loc.BTN_MAIN_MENU, pixel = 1.5f) { game.showTitle() })
             }
             else -> Unit
         }
@@ -344,12 +382,16 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
 
     private fun continueEndless() {
         audio.playSfx(AudioEngine.Sfx.UI_SELECT)
-        audio.playTrack(AudioEngine.Track.BATTLE)
+        // Surviving to the king and choosing to go on does not undo a cracked soul: if
+        // the last breath is what is holding Sans up, that is still the theme.
+        audio.playTrack(
+            if (sim.player.lastBreath) AudioEngine.Track.LAST_BREATH else AudioEngine.Track.BATTLE
+        )
         overlayOpen = false
         buttons.clear()
         sim.continueEndless()
         phase = Phase.PLAYING
-        hud.toast("ENDLESS", COLOR_GOLD, duration = 1.4f, big = true)
+        hud.toast(Loc.TOAST_ENDLESS, COLOR_GOLD, duration = 1.4f, big = true)
     }
 
     private fun pauseFight() {
@@ -380,12 +422,13 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         batch.color = Color.WHITE
 
         val title = when (phase) {
-            Phase.DEAD -> "YOUR SOUL SHATTERED"
-            Phase.WON -> "VICTORY"
-            else -> "PAUSED"
+            Phase.DEAD -> Loc.OVERLAY_DEAD
+            Phase.WON -> Loc.OVERLAY_WON
+            else -> Loc.OVERLAY_PAUSED
         }
+        val centerX = viewWidth * 0.5f
         color.set(if (phase == Phase.DEAD) COLOR_DANGER else if (phase == Phase.WON) COLOR_GOLD else COLOR_TEXT)
-        font.draw(batch, title, viewWidth * 0.5f, viewHeight * 0.20f, 3.0f, color, PixelFont.Align.CENTER, shadow = 2f)
+        font.draw(batch, title, centerX, 18f, 2.2f, color, PixelFont.Align.CENTER, shadow = 2f)
 
         drawStats()
         buttons.forEach { drawButton(it, if (phase == Phase.DEAD) COLOR_BUTTON_RED else COLOR_BUTTON) }
@@ -394,25 +437,30 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
 
     private fun drawStats() {
         val centerX = viewWidth * 0.5f
-        var y = viewHeight * 0.30f
+        var y = 42f
         val rows = listOf(
-            "SCORE" to sim.score.toString(),
-            "BEST" to maxOf(progress.bestScore, sim.score).toString(),
-            "WAVE" to sim.wave.toString(),
-            "KILLS" to sim.kills.toString(),
-            "BEST COMBO" to "X" + maxOf(sim.combo, progress.bestCombo),
+            Loc.STAT_SCORE to sim.score.toString(),
+            Loc.STAT_BEST to maxOf(progress.bestScore, sim.score).toString(),
+            Loc.STAT_WAVE to sim.wave.toString(),
+            Loc.STAT_KILLS to sim.kills.toString(),
+            Loc.STAT_BEST_COMBO to Loc.STAT_COMBO_PREFIX + maxOf(sim.combo, progress.bestCombo),
         )
+        // The label column is left-aligned and the values right-aligned around the
+        // centre: Russian captions are longer, so the widest one sets the size of all
+        // and the two halves keep their gap.
+        val widest = rows.maxOf { font.width(it.first, 1f) }
+        val labelPixel = minOf(1.2f, 78f / widest)
         for ((label, value) in rows) {
             batch.color = COLOR_DIM
-            font.draw(batch, label, centerX - 90f, y, 1.5f, COLOR_DIM)
+            font.draw(batch, label, centerX - 72f, y, labelPixel, COLOR_DIM)
             batch.color = COLOR_TEXT
-            font.draw(batch, value, centerX + 90f, y, 1.5f, COLOR_TEXT, PixelFont.Align.RIGHT)
-            y += 20f
+            font.draw(batch, value, centerX + 72f, y, labelPixel, COLOR_TEXT, PixelFont.Align.RIGHT)
+            y += 13f
         }
         if (recordRun) {
             color.set(COLOR_GOLD)
             color.a = 0.6f + 0.4f * kotlin.math.sin(elapsed * 5f)
-            font.draw(batch, "NEW RECORD", centerX, y + 6f, 2.0f, color, PixelFont.Align.CENTER, shadow = 1f)
+            font.draw(batch, Loc.NEW_RECORD, centerX, y + 3f, 1.5f, color, PixelFont.Align.CENTER, shadow = 1f)
         }
         batch.color = Color.WHITE
     }
@@ -431,7 +479,15 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         if (Gdx.input.isKeyPressed(Input.Keys.UP) || Gdx.input.isKeyPressed(Input.Keys.W)) ky -= 1f
         if (Gdx.input.isKeyPressed(Input.Keys.DOWN) || Gdx.input.isKeyPressed(Input.Keys.S)) ky += 1f
         controls.setKeyboardAxis(kx, ky)
-        if (Gdx.input.isKeyJustPressed(Input.Keys.SPACE) || Gdx.input.isKeyJustPressed(Input.Keys.J)) input.wantThrow = true
+        // Space is the jump: it may be held, and letting go early is what turns a leap into
+        // a hop, so the request is "just pressed" while the hold is read continuously.
+        if (Gdx.input.isKeyJustPressed(Input.Keys.SPACE) || Gdx.input.isKeyJustPressed(Input.Keys.W)) input.wantJump = true
+        if (Gdx.input.isKeyPressed(Input.Keys.SPACE) || Gdx.input.isKeyPressed(Input.Keys.W)) input.jumpHeld = true
+        if (Gdx.input.isKeyJustPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyJustPressed(Input.Keys.L)) input.wantDodge = true
+        // The melee is the primary attack, so it owns the natural keys; the throw is
+        // an ability and sits further away.
+        if (Gdx.input.isKeyJustPressed(Input.Keys.J)) input.wantSwing = true
+        if (Gdx.input.isKeyJustPressed(Input.Keys.K) || Gdx.input.isKeyJustPressed(Input.Keys.Q)) input.wantThrow = true
         if (Gdx.input.isKeyJustPressed(Input.Keys.E)) input.wantModeToggle = true
         if (Gdx.input.isKeyJustPressed(Input.Keys.F) || Gdx.input.isKeyJustPressed(Input.Keys.R)) input.wantBlaster = true
     }
@@ -506,5 +562,8 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         private val COLOR_BEAM_FLASH = Color(0.55f, 0.85f, 1f, 1f)
         private val COLOR_BLACK = Color(0f, 0f, 0f, 1f)
         private val COLOR_BUTTON_RED = Color(0.55f, 0.16f, 0.24f, 1f)
+
+        /** Where the overlay button column starts, below the stat rows. */
+        private const val OVERLAY_BUTTONS_TOP = 130f
     }
 }

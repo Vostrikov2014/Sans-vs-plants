@@ -46,9 +46,9 @@ object WaveDirector {
                 spec(EnemyKind.SNAPPER, 0.86f, 0.55f, scale, delay = 3.4f),
             )
             wave == FINAL_WAVE -> listOf(
-                spec(EnemyKind.FLOWER_KING, 0.50f, 0.18f, 1f, delay = 0f),
-                spec(EnemyKind.SPROUT, 0.15f, 0.70f, scale, delay = 6f),
-                spec(EnemyKind.SPROUT, 0.85f, 0.70f, scale, delay = 6f),
+                spec(EnemyKind.FLOWER_KING, 0.86f, 0.42f, 1f, delay = 0f),
+                spec(EnemyKind.SPROUT, 0.15f, 0.15f, scale, delay = 6f),
+                spec(EnemyKind.SPROUT, 0.15f, 0.85f, scale, delay = 6f),
             )
             else -> endlessPlan(wave, scale)
         }
@@ -77,7 +77,7 @@ object WaveDirector {
         }
         // Every second endless wave brings the boss back, much tougher.
         if (cycle == 3) {
-            result.add(spec(EnemyKind.FLOWER_KING, 0.5f, 0.1f, scale * 1.25f, delay = 8f))
+            result.add(spec(EnemyKind.FLOWER_KING, 0.86f, 0.4f, scale * 1.25f, delay = 8f))
         }
         return result
     }
