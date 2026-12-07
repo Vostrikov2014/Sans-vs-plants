@@ -157,12 +157,15 @@ class CombatModeTest {
         val sim = testSim()
         sim.withStableBoard()
         val cfg = sim.cfg
+        // Two hearts left: the hit below is the one that lands him on the last one.
+        sim.player.hearts = 2
         sim.forcePlayerHitForTest()
         sim.player.attention = cfg.maxAttention
         val rec = Recorder(sim)
 
         rec.step(30)
 
+        assertTrue(sim.player.lastBreath, "the rig is the last breath, not a fresh soul")
         assertEquals(CombatMode.WHITE, sim.player.mode, "the form is always the player's choice")
         assertTrue(sim.player.canEnterBlueMode)
         assertFalse(rec.happened(SimEvent.MODE_ENTERED))

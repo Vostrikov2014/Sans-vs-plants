@@ -6,8 +6,16 @@ import kotlin.math.hypot
 /** Which of Sans' two fighting styles is active. Blue is the second form. */
 enum class CombatMode { WHITE, BLUE }
 
-/** Plant roster. Every kind has its own movement and attack behaviour. */
-enum class EnemyKind {
+/**
+ * Plant roster. Every kind has its own movement and attack behaviour.
+ *
+ * Three of the kinds are kings. They share what a boss *is* - a health bar of its own, a duel
+ * framing, an angry second half at fifty percent - and none of what a boss *looks like*: each
+ * one is a different plant with a different shot set, so the third wave, the seventh and the
+ * eleventh are three different fights. [isBoss] belongs to the kind instead of being a name
+ * check at the call sites, which is what lets the sim treat the three of them alike.
+ */
+enum class EnemyKind(val isBoss: Boolean = false) {
     /** Basic hovering sprout that spits seed volleys. */
     SPROUT,
 
@@ -17,11 +25,17 @@ enum class EnemyKind {
     /** Armoured potted plant that denial-spikes the board. */
     THISTER,
 
-    /** Small summoned bud that drifts at Sans and pops. */
+    /** Small homing mine of the endless waves that drifts at Sans and pops. */
     BUD,
 
-    /** The flower boss: several attack patterns and an angry second phase. */
-    FLOWER_KING,
+    /** The flower king: petal rings, seed volleys, swept rows of petals and a rain. No thorns. */
+    FLOWER_KING(true),
+
+    /** The king of maws: the second one, and the only boss whose own body is a weapon. */
+    MAW_KING(true),
+
+    /** The king of thorns: the third one, slow, armoured, best at walls, and the owner of the brambles. */
+    THORN_KING(true),
 }
 
 /** Visual shape used when the bullet is drawn. */
@@ -35,8 +49,9 @@ enum class SwingPhase { NONE, WINDUP, ACTIVE, RECOVERY }
 enum class BlasterPhase { CHARGE, FIRE, FADE, GONE }
 
 /**
- * Sans himself. Note [hitsTaken]: the run ends on the *second* hit — the first
- * one only hurts and triggers the last-breath power spike.
+ * Sans himself. Note [hearts]: the run ends when the last one goes out, and the hearts a dead
+ * plant dropped are kept rather than spent on the spot - which is the only way to undo a mistake,
+ * and the reason a long run outlives the three hearts it started with.
  */
 class Player(val cfg: GameConfig) {
     var x: Float = 0f
@@ -44,11 +59,23 @@ class Player(val cfg: GameConfig) {
     var vx: Float = 0f
     var vy: Float = 0f
 
+    /**
+     * Hearts in the bank: what the run has to spend. It starts at [GameConfig.startingHearts]
+     * and every heart walked into is added to it - nothing is ever turned away, so the bank of a
+     * finished run is exactly the hearts it collected. Zero means the run is over.
+     */
+    var hearts: Int = cfg.startingHearts
+
+    /** How many hits this run has cost in total; a readout, not the life counter. */
     var hitsTaken: Int = 0
     var alive: Boolean = true
 
-    /** True after the first hit: faster and harder, with the gauge topped up. */
-    var lastBreath: Boolean = false
+    /**
+     * Standing on the final heart: faster and harder, and the next hit is fatal. Derived from
+     * [hearts] instead of being stored, because a picked-up heart ends the state as surely as
+     * a hit starts it.
+     */
+    val lastBreath: Boolean get() = alive && hearts <= 1
 
     /** Counts down the mercy invulnerability right after being hit. */
     var invulnTimer: Float = 0f
@@ -164,10 +191,10 @@ class Player(val cfg: GameConfig) {
     /** The dodge is purely cooldown-gated, so it works in mid-air too. */
     fun canDodge(): Boolean = alive && dashCooldown <= 0f && dashTimer <= 0f
 
-    fun damageMultiplier(): Float = if (lastBreath) cfg.firstHitDamageBonus else 1f
+    fun damageMultiplier(): Float = if (lastBreath) cfg.lastBreathDamageBonus else 1f
 
     fun currentSpeed(): Float =
-        if (lastBreath) cfg.playerSpeed * cfg.firstHitSpeedBonus else cfg.playerSpeed
+        if (lastBreath) cfg.playerSpeed * cfg.lastBreathSpeedBonus else cfg.playerSpeed
 
     fun isDashing(): Boolean = dashTimer > 0f
 
@@ -267,8 +294,8 @@ class Enemy(val id: Int, val kind: EnemyKind) {
     /** Body contact damage; 0 for everything that only shoots. */
     var contactDamage: Int = 0
 
-    /** Set for the boss so the renderer can frame it specially. */
-    val isBoss: Boolean get() = kind == EnemyKind.FLOWER_KING
+    /** Set for every king so the renderer can frame them specially. */
+    val isBoss: Boolean get() = kind.isBoss
 
     /**
      * The blue-bone rule: a plant that is holding still is wide open. Only
@@ -320,4 +347,30 @@ class Bullet(val id: Int, val kind: BulletKind) {
     var stationary: Boolean = false
 
     fun isLive(): Boolean = telegraph <= 0f
+}
+
+/**
+ * A heart a plant dropped. It is not a projectile: it cannot hurt. It falls out of the plant
+ * that shed it down to the grass, waits there to be walked into - for a limited time.
+ */
+class Pickup(val id: Int) {
+    /** The point the heart rests on and bobs around; [y] is that point plus its bob. */
+    var x: Float = 0f
+    var anchorY: Float = 0f
+    var y: Float = 0f
+    var radius: Float = 6f
+
+    /** Seconds it has been on the board, and the moment it fades away. */
+    var life: Float = 0f
+    var maxLife: Float = 9f
+    var bobPhase: Float = 0f
+
+    /** Speed of the fall; only the hearts that have not reached the grass yet carry it. */
+    var vy: Float = 0f
+
+    /** False while the heart is still coming down, true from the moment it rests. */
+    var landed: Boolean = false
+
+    /** True for the last seconds, when the heart is about to be gone. */
+    fun isFading(): Boolean = life > maxLife - 2.4f
 }

@@ -9,6 +9,7 @@ import com.vostrikov.sansvsplants.core.BattleEvent
 import com.vostrikov.sansvsplants.core.BattleSim
 import com.vostrikov.sansvsplants.core.BulletKind
 import com.vostrikov.sansvsplants.core.CombatMode
+import com.vostrikov.sansvsplants.core.EnemyKind
 import com.vostrikov.sansvsplants.core.RunState
 import com.vostrikov.sansvsplants.core.SimEvent
 import com.vostrikov.sansvsplants.core.WaveDirector
@@ -92,7 +93,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 pollKeyboard()
                 sim.update(dt)
                 controls.consumeTaps()
-                keepLastBreathTheme()
+                keepFightTheme()
             }
             Phase.DEAD, Phase.WON -> sim.update(dt)
             Phase.PAUSED -> Unit
@@ -148,16 +149,33 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     // ---------------------------------------------------------------------
 
     /**
-     * One heart left means the last breath theme, for as long as it lasts. Switching on the
-     * event alone was not enough: every path that re-requests the battle cue (a wave, a
-     * resume from the pause overlay) handed the loud fight theme back to a player on one hit.
+     * One heart left means the last breath theme, for as long as it lasts, and otherwise the
+     * board decides between the finale and the fight - both checked every frame rather than on
+     * an event.
+     *
+     * Switching on the event alone was not enough for the first of those: every path that
+     * re-requests the battle cue (a wave, a resume from the pause overlay) handed the loud fight
+     * theme back to a player on one hit. The same is true of the second: a king falls inside the
+     * wave that brought him, and nothing announces the frame he leaves the board.
      */
-    private fun keepLastBreathTheme() {
-        if (!sim.player.lastBreath || !sim.player.alive) return
-        if (audio.currentTrack() != AudioEngine.Track.LAST_BREATH) {
-            audio.playTrack(AudioEngine.Track.LAST_BREATH)
-        }
+    private fun keepFightTheme() {
+        if (!sim.player.alive) return
+        val want = if (sim.player.lastBreath) AudioEngine.Track.LAST_BREATH else fightTrack()
+        if (audio.currentTrack() != want) audio.playTrack(want)
     }
+
+    /**
+     * The theme of the fight as it stands: "Финал" while a king is on the board, Megalovania
+     * the rest of the time.
+     *
+     * Read off the board rather than off the wave number, because the two are not the same
+     * thing. The campaign's king arrives with his wave, so the cue changes on the frame the
+     * wave label does, but in endless mode a returning king walks on eight seconds into the
+     * wave - the finale has to start when he appears, not when the wave is announced, and it
+     * has to leave the frame he falls, whatever wave that is.
+     */
+    private fun fightTrack(): AudioEngine.Track =
+        if (sim.isBossAlive()) AudioEngine.Track.FINALE else AudioEngine.Track.BATTLE
 
     private fun handleEvents(events: List<BattleEvent>) {
         for (event in events) {
@@ -214,7 +232,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                     val big = event.amount >= 100f
                     audio.playSfx(AudioEngine.Sfx.ENEMY_DIE, if (big) 0.7f else 1.1f)
                     Effects.plantDeath(atlas, field, event.x, event.y, big)
-                    field.addPop(event.x, event.y - 16f, "+" + killedScore(event.amount), COLOR_GOLD, big = big)
+                    field.addPop(event.x, event.y - 16f, "+" + killedScore(event.extra), COLOR_GOLD, big = big)
                     if (big) {
                         renderer.addShake(7f)
                         renderer.addFlash(COLOR_GOLD, 0.45f)
@@ -233,7 +251,32 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                 SimEvent.BULLET_SPAWNED -> Unit
                 SimEvent.BULLET_DESTROYED -> {
                     audio.playSfx(AudioEngine.Sfx.BULLET_DESTROY)
-                    Effects.bulletDestroyed(atlas, field, event.x, event.y, BulletKind.SEED)
+                    Effects.bulletDestroyed(atlas, field, event.x, event.y, bulletKindOf(event.amount))
+                }
+                // The wave ended and its shot ended with it: no sound of its own, because the
+                // WAVE_CLEAR cue of the same frame is already the sound of the sweep.
+                SimEvent.BULLET_VANISHED -> Effects.bulletDestroyed(atlas, field, event.x, event.y, bulletKindOf(event.amount))
+                SimEvent.HEART_DROPPED -> {
+                    audio.playSfx(AudioEngine.Sfx.HEART_DROP)
+                    Effects.heartDrop(atlas, field, event.x, event.y)
+                }
+                // The drop is not over when the plant dies: the heart falls to the grass, and
+                // the puff marks the row it came to rest in.
+                SimEvent.HEART_LANDED -> Effects.heartLanded(atlas, field, event.x, event.y)
+                SimEvent.HEART_PICKED -> {
+                    // amount: how many hearts the bank holds now. The chime climbs with the bank,
+                    // so the seventh heart does not sound like the first one.
+                    val total = event.amount.toInt()
+                    val surplus = (total - sim.cfg.startingHearts).coerceAtLeast(0)
+                    audio.playSfx(AudioEngine.Sfx.HEAL, 1f + minOf(surplus, 6) * 0.07f)
+                    Effects.heartPickup(atlas, field, event.x, event.y)
+                    field.addPop(event.x, event.y - 14f, Loc.POP_HEAL, Palette.RED, big = true)
+                    // The last breath is a state of the heart count, not of the hits taken: a
+                    // pick-up ends it, and the quiet theme has to leave with it. What comes back
+                    // is whatever the board asks for - a king still standing means the finale.
+                    if (!sim.player.lastBreath && audio.currentTrack() == AudioEngine.Track.LAST_BREATH) {
+                        audio.playTrack(fightTrack())
+                    }
                 }
                 SimEvent.PLAYER_HIT -> {
                     audio.playSfx(AudioEngine.Sfx.PLAYER_HURT)
@@ -300,7 +343,7 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
                     if (phase == Phase.WON) continue
                     audio.playTrack(AudioEngine.Track.VICTORY)
                     audio.playSfx(AudioEngine.Sfx.WAVE_CLEAR)
-                    hud.toast(Loc.TOAST_KING_FALLS, COLOR_GOLD, duration = 2.2f, big = true)
+                    hud.toast(Loc.kingFalls(enemyKindOf(event.extra)), COLOR_GOLD, duration = 2.2f, big = true)
                     renderer.addFlash(COLOR_GOLD, 0.7f)
                     renderer.addShake(6f)
                     phase = Phase.WON
@@ -315,15 +358,23 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
         return blaster?.angle ?: sim.player.aimAngle
     }
 
-    private fun killedScore(maxHp: Float): Long = when {
-        maxHp >= 200f -> 3000L
-        maxHp >= 40f -> 280L
-        maxHp >= 14f -> 165L
-        else -> 120L
-    }
+    /** The bullet events carry their [BulletKind] as an ordinal, so the puff matches the shot. */
+    private fun bulletKindOf(ordinal: Float): BulletKind =
+        BulletKind.values().firstOrNull { it.ordinal == ordinal.toInt() } ?: BulletKind.SEED
+
+    /** The kill and victory events carry their [EnemyKind] as an ordinal in [BattleEvent.extra]. */
+    private fun enemyKindOf(ordinal: Float): EnemyKind =
+        EnemyKind.entries.firstOrNull { it.ordinal == ordinal.toInt() } ?: EnemyKind.SPROUT
+
+    /**
+     * What a kill is worth, read off the kind that died. Sorting the kings out by hit points
+     * alone cannot work: an endless wave scales a thister past the flower king's health, and the
+     * three kings overlap each other at every scaling anyway.
+     */
+    private fun killedScore(kindOrdinal: Float): Long = WaveDirector.scoreFor(enemyKindOf(kindOrdinal))
 
     private fun waveLabel(wave: Int): String = when {
-        wave >= WaveDirector.FINAL_WAVE && !sim.endless -> Loc.HUD_KING
+        WaveDirector.isBossWave(wave) && !sim.endless -> Loc.kingName(WaveDirector.bossFor(wave))
         sim.endless -> Loc.HUD_ENDLESS + wave
         else -> Loc.HUD_WAVE + wave
     }
@@ -383,9 +434,10 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     private fun continueEndless() {
         audio.playSfx(AudioEngine.Sfx.UI_SELECT)
         // Surviving to the king and choosing to go on does not undo a cracked soul: if
-        // the last breath is what is holding Sans up, that is still the theme.
+        // the last breath is what is holding Sans up, that is still the theme. The king is
+        // down by definition here, so the fight theme that takes over is Megalovania.
         audio.playTrack(
-            if (sim.player.lastBreath) AudioEngine.Track.LAST_BREATH else AudioEngine.Track.BATTLE
+            if (sim.player.lastBreath) AudioEngine.Track.LAST_BREATH else fightTrack()
         )
         overlayOpen = false
         buttons.clear()
@@ -443,7 +495,13 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
             Loc.STAT_BEST to maxOf(progress.bestScore, sim.score).toString(),
             Loc.STAT_WAVE to sim.wave.toString(),
             Loc.STAT_KILLS to sim.kills.toString(),
+            // What the run cost. Hits and hearts are the two halves of the same counter, so the
+            // two rows together say how close the soul came to breaking.
+            Loc.STAT_HITS to sim.player.hitsTaken.toString(),
             Loc.STAT_BEST_COMBO to Loc.STAT_COMBO_PREFIX + maxOf(sim.combo, progress.bestCombo),
+            // How many hearts the run collected. On a dead soul, hits taken minus this is the
+            // three it started with - the arithmetic the whole heart rule rests on.
+            Loc.STAT_HEARTS to sim.heartsPicked.toString(),
         )
         // The label column is left-aligned and the values right-aligned around the
         // centre: Russian captions are longer, so the widest one sets the size of all
@@ -455,7 +513,9 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
             font.draw(batch, label, centerX - 72f, y, labelPixel, COLOR_DIM)
             batch.color = COLOR_TEXT
             font.draw(batch, value, centerX + 72f, y, labelPixel, COLOR_TEXT, PixelFont.Align.RIGHT)
-            y += 13f
+            // Seven rows have to end above the buttons, so the lead is the text height plus a
+            // three-unit gap rather than the roomy eleven the six-row list used.
+            y += 10f
         }
         if (recordRun) {
             color.set(COLOR_GOLD)
@@ -473,14 +533,12 @@ class BattleScreen(game: SansGame) : BaseScreen(game) {
     private fun pollKeyboard() {
         val input = sim.input
         var kx = 0f
-        var ky = 0f
         if (Gdx.input.isKeyPressed(Input.Keys.LEFT) || Gdx.input.isKeyPressed(Input.Keys.A)) kx -= 1f
         if (Gdx.input.isKeyPressed(Input.Keys.RIGHT) || Gdx.input.isKeyPressed(Input.Keys.D)) kx += 1f
-        if (Gdx.input.isKeyPressed(Input.Keys.UP) || Gdx.input.isKeyPressed(Input.Keys.W)) ky -= 1f
-        if (Gdx.input.isKeyPressed(Input.Keys.DOWN) || Gdx.input.isKeyPressed(Input.Keys.S)) ky += 1f
-        controls.setKeyboardAxis(kx, ky)
+        controls.setKeyboardAxis(kx)
         // Space is the jump: it may be held, and letting go early is what turns a leap into
-        // a hop, so the request is "just pressed" while the hold is read continuously.
+        // a hop, so the request is "just pressed" while the hold is read continuously. The
+        // vertical axis of the keyboard is no longer a jump - only the plate and these keys are.
         if (Gdx.input.isKeyJustPressed(Input.Keys.SPACE) || Gdx.input.isKeyJustPressed(Input.Keys.W)) input.wantJump = true
         if (Gdx.input.isKeyPressed(Input.Keys.SPACE) || Gdx.input.isKeyPressed(Input.Keys.W)) input.jumpHeld = true
         if (Gdx.input.isKeyJustPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyJustPressed(Input.Keys.L)) input.wantDodge = true

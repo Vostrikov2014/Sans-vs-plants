@@ -6,14 +6,22 @@ import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
 import com.badlogic.gdx.graphics.g2d.TextureRegion
 import com.badlogic.gdx.utils.Disposable
+import kotlin.math.ceil
+import kotlin.math.exp
 
 /**
- * A hand-made 5x7 pixel font.
+ * A hand-made 5x7 font, baked smooth.
  *
- * The engine's default TrueType font blurs at the integer scales pixel art needs
- * and would have to be shipped as an asset. Instead every glyph is declared as
- * 35 bits and baked into one texture, so text stays sharp at any size and can be
- * tinted per draw call.
+ * The engine's default TrueType font blurs at the integer scales pixel art needs and
+ * would have to be shipped as an asset. Instead every glyph is declared as 35 bits, so the
+ * letterforms stay authored by hand and can be tinted per draw call.
+ *
+ * The 35 bits are only a *shape*, not a bitmap any more: each glyph is baked at
+ * [SUPERSAMPLE] texels per font pixel, blurred by [SOFTNESS] and put back through a smooth
+ * threshold at the 50% level (see [coverageOf]), then sampled with linear filtering - the
+ * same pipeline the sprites go through in [SpriteBrush]. Corners come out round, the steps
+ * of a diagonal turn into one gentle curve, and the letters keep their exact size because
+ * the contour that survives is the half-covered one.
  *
  * The table covers Latin, digits, punctuation, the game symbols and the whole
  * uppercase Cyrillic alphabet: the interface is Russian and set in capitals, and
@@ -28,35 +36,61 @@ class PixelFont : Disposable {
 
     fun build() {
         val keys = GLYPHS.keys.sorted()
-        val cellWidth = GLYPH_WIDTH + 1
-        val cellHeight = GLYPH_HEIGHT + 1
-        val pixmap = Pixmap(keys.size * cellWidth, cellHeight, Pixmap.Format.RGBA8888)
+        val fields = keys.map { it to coverageOf(GLYPHS.getValue(it)) }
+
+        // Shelf packing with a transparent gap around every block: linear filtering reaches
+        // half a texel past the block it samples, so a neighbour's ink must never sit there.
+        val padding = 2
+        val sheetWidth = 1024
+        var cursorX = padding
+        var cursorY = padding
+        var rowHeight = 0
+        val placed = HashMap<Char, IntArray>(keys.size)
+        for (key in keys) {
+            if (cursorX + blockWidth + padding > sheetWidth) {
+                cursorX = padding
+                cursorY += rowHeight + padding
+                rowHeight = 0
+            }
+            placed[key] = intArrayOf(cursorX, cursorY)
+            cursorX += blockWidth + padding
+            rowHeight = maxOf(rowHeight, blockHeight)
+        }
+        // A power-of-two sheet is the one texture size every GLES 2.0 device accepts.
+        var sheetHeight = cursorY + rowHeight + padding
+        var pot = 128
+        while (pot < sheetHeight) pot *= 2
+        sheetHeight = pot
+
+        val pixmap = Pixmap(sheetWidth, sheetHeight, Pixmap.Format.RGBA8888)
+        // The coverage is already the final alpha of the texel: nothing has to be blended.
+        pixmap.setBlending(Pixmap.Blending.None)
         pixmap.setColor(0f, 0f, 0f, 0f)
         pixmap.fill()
-        pixmap.setColor(Color.WHITE)
-
-        keys.forEachIndexed { index, key ->
-            val bits = GLYPHS.getValue(key)
-            require(bits.length == GLYPH_WIDTH * GLYPH_HEIGHT) {
-                "glyph '$key' must define ${GLYPH_WIDTH * GLYPH_HEIGHT} pixels, got ${bits.length}"
-            }
-            val originX = index * cellWidth
-            for (row in 0 until GLYPH_HEIGHT) {
-                for (column in 0 until GLYPH_WIDTH) {
-                    if (bits[row * GLYPH_WIDTH + column] == '1') {
-                        pixmap.drawPixel(originX + column, row)
-                    }
+        for ((key, field) in fields) {
+            val box = placed.getValue(key)
+            for (ty in 0 until blockHeight) {
+                val line = ty * blockWidth
+                for (tx in 0 until blockWidth) {
+                    val alpha = field[line + tx]
+                    if (alpha < ALPHA_CUTOFF) continue
+                    // White, because every draw call tints the glyph anyway; the shape lives
+                    // in the alpha channel alone.
+                    pixmap.drawPixel(box[0] + tx, box[1] + ty, Color.rgba8888(1f, 1f, 1f, alpha))
                 }
             }
         }
 
         val created = Texture(pixmap)
-        created.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest)
+        // Linear filtering is the other half of the smoothing: the baked feather only shows
+        // up when the texture is not snapped back to a nearest texel.
+        created.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
         pixmap.dispose()
         texture = created
 
-        keys.forEachIndexed { index, key ->
-            val region = TextureRegion(created, index * cellWidth, 0, GLYPH_WIDTH, GLYPH_HEIGHT)
+        for (key in keys) {
+            val box = placed.getValue(key)
+            val region = TextureRegion(created, box[0], box[1], blockWidth, blockHeight)
             // Flipped to read upright in the game's y-down space.
             region.flip(false, true)
             glyphs[key] = region
@@ -133,13 +167,18 @@ class PixelFont : Disposable {
         tint.set(r, g, b, a)
         batch.color = tint
         val advance = (GLYPH_WIDTH + 1) * pixel
-        val drawWidth = GLYPH_WIDTH * pixel
-        val drawHeight = GLYPH_HEIGHT * pixel
-        var cursor = x
+        // The block is a font pixel of padding wider than the ink on every side, so it is
+        // pushed back by exactly that much: the letters still occupy the same 5x7 box and no
+        // measurement downstream had to change.
+        val drawWidth = (GLYPH_WIDTH + 2 * MARGIN) * pixel
+        val drawHeight = (GLYPH_HEIGHT + 2 * MARGIN) * pixel
+        val left = x - MARGIN * pixel
+        val top = y - MARGIN * pixel
+        var cursor = left
         for (char in text) {
             val region = glyphFor(char)
             if (region != null) {
-                batch.draw(region, cursor, y, drawWidth, drawHeight)
+                batch.draw(region, cursor, top, drawWidth, drawHeight)
             }
             cursor += advance
         }
@@ -158,6 +197,100 @@ class PixelFont : Disposable {
     companion object {
         const val GLYPH_WIDTH = 5
         const val GLYPH_HEIGHT = 7
+
+        /** Texels baked per font pixel - the same density the sprites use in [SpriteBrush]. */
+        private const val SUPERSAMPLE = 4
+
+        /** Font pixels of transparent padding around the ink of one glyph. */
+        private const val MARGIN = 1
+
+        /**
+         * How far the mask is blurred, in font pixels. This is the radius the corners of a
+         * letter are rounded by and the distance a staircase of pixels is ironed out over.
+         */
+        private const val SOFTNESS = 0.22f
+
+        /**
+         * Half-width of the threshold that follows the blur, as a fraction of the coverage.
+         * Small is crisp but keeps the steps; large is soft and melts the strokes. The value
+         * is centred on 50%, so moving it changes the edge width without changing the size.
+         */
+        private const val CONTRAST = 0.16f
+
+        /** Texels this transparent are simply left empty instead of being written. */
+        private const val ALPHA_CUTOFF = 0.004f
+
+        /** Texels of one glyph block, in the order [coverageOf] returns them. */
+        internal const val blockWidth = (GLYPH_WIDTH + 2 * MARGIN) * SUPERSAMPLE
+        internal const val blockHeight = (GLYPH_HEIGHT + 2 * MARGIN) * SUPERSAMPLE
+
+        /**
+         * The alpha of every texel of one glyph block, from its 35-bit mask.
+         *
+         * Three steps: the mask is supersampled so a stroke edge can sit between texels,
+         * blurred so that corners and staircase steps become curves, and thresholded so that
+         * only the blur's middle survives as the boundary. Thresholding is what keeps the
+         * letter readable - blurring alone would leave every stroke fading out into the
+         * background and would thin the glyph by the blur itself.
+         */
+        internal fun coverageOf(bits: String): FloatArray {
+            require(bits.length == GLYPH_WIDTH * GLYPH_HEIGHT) {
+                "a glyph must define ${GLYPH_WIDTH * GLYPH_HEIGHT} pixels, got ${bits.length}"
+            }
+            val width = blockWidth
+            val height = blockHeight
+            val mask = FloatArray(width * height)
+            for (row in 0 until GLYPH_HEIGHT) {
+                for (column in 0 until GLYPH_WIDTH) {
+                    if (bits[row * GLYPH_WIDTH + column] != '1') continue
+                    val x0 = (MARGIN + column) * SUPERSAMPLE
+                    val y0 = (MARGIN + row) * SUPERSAMPLE
+                    for (ty in y0 until y0 + SUPERSAMPLE) {
+                        val line = ty * width
+                        for (tx in x0 until x0 + SUPERSAMPLE) mask[line + tx] = 1f
+                    }
+                }
+            }
+
+            val sigma = SOFTNESS * SUPERSAMPLE
+            val radius = ceil(sigma * 3f).toInt().coerceAtLeast(1)
+            val kernel = FloatArray(radius * 2 + 1) { index ->
+                val offset = (index - radius).toFloat()
+                exp(-(offset * offset) / (2f * sigma * sigma))
+            }
+            val total = kernel.sum()
+            for (index in kernel.indices) kernel[index] /= total
+
+            // Separable, and a texel outside the block reads as empty, which is the truth:
+            // no ink of this glyph ever reaches that far.
+            val horizontal = FloatArray(width * height)
+            for (ty in 0 until height) {
+                val line = ty * width
+                for (tx in 0 until width) {
+                    var sum = 0f
+                    for (index in kernel.indices) {
+                        val sx = tx + index - radius
+                        if (sx in 0 until width) sum += kernel[index] * mask[line + sx]
+                    }
+                    horizontal[line + tx] = sum
+                }
+            }
+            val blurred = FloatArray(width * height)
+            for (tx in 0 until width) {
+                for (ty in 0 until height) {
+                    var sum = 0f
+                    for (index in kernel.indices) {
+                        val sy = ty + index - radius
+                        if (sy in 0 until height) sum += kernel[index] * horizontal[sy * width + tx]
+                    }
+                    // The threshold: 0.5 coverage stays 0.5, and the ramp around it is the
+                    // only place where a texel is partly lit.
+                    val step = ((sum - 0.5f + CONTRAST) / (2f * CONTRAST)).coerceIn(0f, 1f)
+                    blurred[ty * width + tx] = step * step * (3f - 2f * step)
+                }
+            }
+            return blurred
+        }
 
         /**
          * Glyph table: 7 rows of 5 pixels each, written top to bottom.
@@ -270,6 +403,10 @@ class PixelFont : Disposable {
             '◀' to row("00010", "00110", "01110", "11111", "01110", "00110", "00010"),
             '●' to row(".....", ".....", "01110", "11111", "01110", ".....", "....."),
             '×' to row(".....", "10001", "01010", "00100", "01010", "10001", "....."),
+            // The sign of the credit line. Five columns hold a ring and a letter inside it only
+            // by letting the bars of that letter touch the ring, so the opening of the c is kept
+            // on the right where the ring itself stays closed.
+            '©' to row("01110", "10001", "10111", "10101", "10111", "10001", "01110"),
         )
 
         /**
@@ -282,6 +419,13 @@ class PixelFont : Disposable {
 
         /** Every character the font can render, for the localization test. */
         internal val supportedChars: Set<Char> get() = GLYPHS.keys
+
+        /**
+         * The 35-bit mask of [char] exactly as the table holds it, lowercase folded onto its
+         * capital. Opened for the bake tests, which have to look at the shape the painter is
+         * given and not at a copy of the table they would have to keep in sync by hand.
+         */
+        internal fun bitsOf(char: Char): String? = GLYPHS[char] ?: GLYPHS[char.uppercaseChar()]
 
         /**
          * Joins seven five-character rows and accepts both '0'/'1' and '.'/'#'.

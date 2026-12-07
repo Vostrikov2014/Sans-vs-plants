@@ -86,15 +86,20 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     // --- soul / lives --------------------------------------------------------
 
     /**
-     * Two pips, because Sans dies on the *second* hit: the first pip is the body,
-     * the second is the last breath that keeps him standing.
+     * One pip per heart the run starts with. The last one is drawn as the last breath rather
+     * than as a loss: standing on it is the power-up, and it is also what a dropped heart can
+     * take back. The bank itself has no ceiling and the row has no room for a fourth pip (the
+     * gauge owns that space), so whatever was collected beyond the start is a number on the
+     * caption line - which is also the honest reading: three lit pips mean three hearts, not
+     * three and four more.
      */
     private fun drawSoul(batch: SpriteBatch, sim: BattleSim) {
         val player = sim.player
-        val remaining = (sim.cfg.hitsUntilDeath - player.hitsTaken).coerceAtLeast(0)
-        var x = 8f
+        val slots = sim.cfg.startingHearts
+        val remaining = player.hearts.coerceIn(0, slots)
+        var x = SOUL_LEFT
         val y = 6f
-        for (index in 0 until sim.cfg.hitsUntilDeath) {
+        for (index in 0 until slots) {
             val region = atlas.region(if (index < remaining) Art.HEART else Art.HEART_EMPTY)
             tint.set(if (index < remaining) Palette.RED else COLOR_HEART_SPENT)
             if (index == remaining && player.lastBreath) {
@@ -109,12 +114,18 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
             batch.draw(region, x, y + (region.regionHeight * 1.15f - height) * 0.5f, width, height)
             x += width + 3f
         }
-        batch.color = COLOR_TEXT_DIM
-        font.draw(
-            batch,
-            if (player.lastBreath) Loc.HUD_SOUL_LAST_BREATH else Loc.HUD_SOUL,
-            8f, y + 16f, 1.0f, batch.color,
-        )
+        val banked = player.hearts > slots
+        val caption = when {
+            banked -> Loc.heartsTotal(player.hearts)
+            player.lastBreath -> Loc.HUD_SOUL_LAST_BREATH
+            else -> Loc.HUD_SOUL
+        }
+        // Only the banked form has to earn its width: the total is longer than either word
+        // alone, and it stops where the attention gauge begins.
+        val pixel = if (banked) font.fitPixel(caption, SOUL_CAPTION_WIDTH, 1.0f) else 1.0f
+        tint.set(if (banked) COLOR_HEART_BANKED else COLOR_TEXT_DIM)
+        batch.color = tint
+        font.draw(batch, caption, SOUL_LEFT, y + 16f, pixel, tint)
     }
 
     // --- attention points ---------------------------------------------------
@@ -123,9 +134,10 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         val player = sim.player
         val blue = player.mode == CombatMode.BLUE
         // Beside the soul pips rather than under them: the strip above the board is
-        // the only HUD space a landscape screen has.
+        // the only HUD space a landscape screen has. Three hearts need more room than two
+        // did, so the gauge starts where the third pip ends.
         val barWidth = 72f
-        val x = 54f
+        val x = 58f
         val y = 7f
         val fraction = (player.attention / sim.cfg.maxAttention).coerceIn(0f, 1f)
 
@@ -180,7 +192,7 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
                 shadow = 1f,
             )
         }
-        if (sim.player.hitsTaken > 0 && sim.player.alive) {
+        if (sim.player.lastBreath && sim.player.alive) {
             tint.set(COLOR_LAST_BREATH)
             tint.a = 0.5f + 0.5f * sin(time * 5f)
             batch.color = tint
@@ -208,17 +220,17 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
     // --- wave ---------------------------------------------------------------
 
     private fun drawWaveLabel(batch: SpriteBatch, sim: BattleSim) {
-        val boss = sim.enemies().any { it.isBoss && it.alive }
+        val king = sim.enemies().firstOrNull { it.isBoss && it.alive }
         val label = when {
-            boss -> Loc.HUD_KING
+            king != null -> Loc.kingName(king.kind)
             sim.endless -> Loc.HUD_ENDLESS + sim.wave
             sim.wave >= WaveDirector.FINAL_WAVE -> Loc.HUD_FINAL_WAVE
             else -> Loc.HUD_WAVE + sim.wave + "/" + WaveDirector.FINAL_WAVE
         }
-        tint.set(if (boss) COLOR_BOSS_TEXT else COLOR_TEXT)
-        if (boss) tint.a = 0.7f + 0.3f * sin(time * 7f)
+        tint.set(if (king != null) COLOR_BOSS_TEXT else COLOR_TEXT)
+        if (king != null) tint.a = 0.7f + 0.3f * sin(time * 7f)
         batch.color = tint
-        val pixel = if (boss) 1.5f else 1.2f
+        val pixel = if (king != null) 1.5f else 1.2f
         font.draw(batch, label, boardCenterX(), 6f, pixel, tint, PixelFont.Align.CENTER, shadow = 1f)
     }
 
@@ -243,7 +255,7 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         batch.color = if (enraged) COLOR_BOSS_TEXT else COLOR_TEXT_DIM
         font.draw(
             batch,
-            if (enraged) Loc.HUD_ENRAGED else Loc.HUD_KING,
+            if (enraged) Loc.HUD_ENRAGED else Loc.kingName(boss.kind),
             x + width + 12f,
             y - 1f,
             1.0f,
@@ -317,6 +329,8 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         private val COLOR_TEXT = Color(0.95f, 0.97f, 1f, 1f)
         private val COLOR_TEXT_DIM = Color(0.62f, 0.68f, 0.82f, 1f)
         private val COLOR_HEART_SPENT = Color(0.28f, 0.1f, 0.14f, 1f)
+        /** The hearts the row cannot show are written in the color of the hearts themselves. */
+        private val COLOR_HEART_BANKED = Color(1f, 0.62f, 0.66f, 1f)
         private val COLOR_LAST_BREATH = Color(0.55f, 0.9f, 1f, 1f)
         private val COLOR_BAR_BACK = Color(0.05f, 0.05f, 0.1f, 0.9f)
         private val COLOR_AP_WHITE = Color(0.9f, 0.93f, 1f, 1f)
@@ -327,5 +341,9 @@ class Hud(private val atlas: ArtAtlas, private val font: PixelFont) {
         private val COLOR_BOSS_TEXT = Color(1f, 0.55f, 0.6f, 1f)
         private val COLOR_BOSS_BAR = Color(1f, 0.82f, 0.35f, 1f)
         private val COLOR_BOSS_BAR_ENRAGED = Color(1f, 0.35f, 0.45f, 1f)
+
+        /** Where the pip row and its caption start; the caption never reaches the gauge at 58. */
+        private const val SOUL_LEFT = 8f
+        private const val SOUL_CAPTION_WIDTH = 46f
     }
 }

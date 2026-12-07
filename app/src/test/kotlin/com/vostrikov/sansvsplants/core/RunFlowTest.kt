@@ -158,6 +158,134 @@ class RunFlowTest {
         assertTrue(sim.wave >= 2)
     }
 
+    /**
+     * Walks a run to the end of wave one, so a test starts inside the break and can look at
+     * what the countdown does to Sans.
+     */
+    private fun BattleSim.walkIntoTheBreak() {
+        makePlayerUntouchable()
+        start()
+        var guard = 0
+        while (state == RunState.FIGHTING && guard < 600) {
+            enemies().forEach { it.takeDamage(1_000_000f) }
+            update(1f / 60f)
+            guard++
+        }
+    }
+
+    @Test
+    @DisplayName("the shot of a wave goes with the wave")
+    fun waveEndWipesTheirShot() {
+        val sim = testSim(GameConfig(hitStopDuration = 0f, enemySpawnGrace = 0f, waveBreakDuration = 6f))
+        sim.makePlayerUntouchable()
+        sim.start()
+        // A seed in the air and a spike still telegraphed under his feet: both belong to a
+        // fight that is about to be won, and both would keep threatening him for nothing.
+        sim.spawnBullet(
+            kind = BulletKind.SEED, x = 220f, y = 150f, vx = -90f, vy = 0f,
+            radius = 4f, telegraph = 0f, maxLife = 30f,
+        )
+        sim.spawnBullet(
+            kind = BulletKind.SPIKE, x = 180f, y = 200f, vx = 0f, vy = 0f,
+            radius = 5f, telegraph = 0.6f, maxLife = 20f, stationary = true,
+        )
+        assertEquals(2, sim.bullets().size)
+        val rec = Recorder(sim)
+
+        var guard = 0
+        while (sim.state == RunState.FIGHTING && guard < 600) {
+            sim.wipeOut()
+            rec.step(1)
+            guard++
+        }
+
+        assertEquals(RunState.BREAK, sim.state)
+        assertTrue(sim.bullets().isEmpty(), "an empty board must not be a lethal board")
+        assertEquals(2, rec.occurrences(SimEvent.BULLET_VANISHED))
+        // Every one is reported where it hung, so the presentation can pop it there, and it
+        // carries its kind as an ordinal so the puff can match the shot.
+        assertEquals(
+            listOf(BulletKind.SEED.ordinal.toFloat(), BulletKind.SPIKE.ordinal.toFloat()),
+            rec.amounts(SimEvent.BULLET_VANISHED),
+        )
+        assertTrue(rec.happened(SimEvent.WAVE_CLEARED))
+    }
+
+    @Test
+    @DisplayName("the fall of the king takes its garden with it")
+    fun winWipesTheirShot() {
+        val sim = testSim()
+        sim.makePlayerUntouchable()
+        val boss = sim.spawnOne(EnemyKind.FLOWER_KING, hp = 260f, radius = 21f)
+        sim.freeze(boss, x = RIG_TARGET_X, y = RIG_TARGET_Y, hp = 260f)
+        sim.spawnBullet(
+            kind = BulletKind.PETAL, x = 200f, y = 170f, vx = -40f, vy = 20f,
+            radius = 5f, telegraph = 0f, maxLife = 40f,
+        )
+        val rec = Recorder(sim)
+
+        boss.takeDamage(1_000_000f)
+        // Past the death animation, so the board is empty and the run is over.
+        rec.step(40)
+
+        assertTrue(rec.happened(SimEvent.RUN_WON))
+        assertTrue(sim.bullets().isEmpty(), "the victory overlay must not be dodging a petal")
+        assertTrue(rec.happened(SimEvent.BULLET_VANISHED))
+    }
+
+    @Test
+    @DisplayName("Sans keeps his feet through the break")
+    fun sansWalksDuringTheBreak() {
+        val sim = testSim(GameConfig(hitStopDuration = 0f, enemySpawnGrace = 0f, waveBreakDuration = 6f))
+        sim.walkIntoTheBreak()
+        assertEquals(RunState.BREAK, sim.state)
+        val rec = Recorder(sim)
+
+        val from = sim.player.x
+        sim.input.moveX = 1f
+        rec.step(20)
+
+        assertEquals(RunState.BREAK, sim.state, "the countdown is still running")
+        // 132 u/s for a third of a second, minus nothing: the walk is the normal one.
+        assertTrue(sim.player.x > from + 30f, "he slid ${(sim.player.x - from)} units in 20 frames")
+        assertTrue(sim.player.moving)
+
+        // The jump works too, and so does the landing report.
+        rec.reset()
+        sim.input.wantJump = true
+        rec.step(2)
+        assertFalse(sim.player.grounded, "the break is not a floor of ice")
+        rec.step(40)
+        assertTrue(sim.player.grounded)
+        assertTrue(rec.happened(SimEvent.PLAYER_LANDED))
+    }
+
+    @Test
+    @DisplayName("cooldowns run down while the next wave is planned")
+    fun cooldownsTickDuringTheBreak() {
+        val sim = testSim(GameConfig(hitStopDuration = 0f, enemySpawnGrace = 0f, waveBreakDuration = 6f))
+        sim.walkIntoTheBreak()
+        val cfg = sim.cfg
+        sim.player.throwCooldown = 1f
+        sim.player.swingCooldown = 1f
+        sim.player.dashCooldown = 1f
+        sim.player.blasterCooldown = 1f
+        val rec = Recorder(sim)
+
+        // A second of the break plus a frame: the decrement is 1/60 in binary floating point, so
+        // exactly sixty of them can leave a hair of cooldown above zero.
+        rec.step(61)
+
+        assertEquals(RunState.BREAK, sim.state)
+        assertEquals(0f, sim.player.throwCooldown, 0.001f)
+        assertEquals(0f, sim.player.swingCooldown, 0.001f)
+        assertEquals(0f, sim.player.dashCooldown, 0.001f)
+        assertEquals(0f, sim.player.blasterCooldown, 0.001f)
+        assertTrue(sim.player.canSwing() && sim.player.canThrow() && sim.player.canDodge())
+        // The white form refills its gauge here as well, exactly as it does in a fight.
+        assertTrue(sim.player.attention > cfg.modeEnterCost || sim.player.mode == CombatMode.BLUE)
+    }
+
     @Test
     @DisplayName("a frozen frame does not eat the events of the previous frame")
     fun hitStopKeepsEvents() {

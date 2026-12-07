@@ -5,7 +5,13 @@ import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.g2d.TextureRegion
 import com.badlogic.gdx.utils.Disposable
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Names of every baked sprite; string constants avoid typos at call sites. */
@@ -35,10 +41,28 @@ object Art {
     const val EYE_FLAME = "eye_flame"
     const val FLOWER = "flower"
     const val FLOWER_ANGRY = "flower_angry"
+
+    /** The second king: a crown of snap-trap heads. */
+    const val MAW = "maw_king"
+    const val MAW_ANGRY = "maw_king_angry"
+
+    /** The crown head's upper lobe, baked apart from the body so the king can chew. */
+    const val MAW_JAW = "maw_king_jaw"
+    const val MAW_JAW_ANGRY = "maw_king_jaw_angry"
+
+    /** The third king: a thorn ball in a split stone pot. */
+    const val THORN = "thorn_king"
+    const val THORN_ANGRY = "thorn_king_angry"
     const val SPROUT = "sprout"
     const val SNAPPER = "snapper"
+
+    /** The trap's upper lobe, with the eyes on it: the half that comes up when the plant bites. */
+    const val SNAPPER_JAW = "snapper_jaw"
     const val THISTER = "thister"
     const val BUD = "bud"
+
+    /** The same mine one breath before it bursts: petals thrown back, seeds showing. */
+    const val BUD_PRIMED = "bud_primed"
     const val BONE = "bone"
     const val BONE_SHORT = "bone_short"
     const val SKULL = "skull"
@@ -59,7 +83,7 @@ object Art {
     const val PUFF = "puff"
 
     // --- the open-air world -------------------------------------------------
-    /** Sun disc with its corona and slow rays; drawn additively over the sky. */
+    /** Sun disc with its bloom and an irregular burst of rays; the corona is a separate additive pass. */
     const val SUN = "sun"
     const val CLOUD = "cloud"
 
@@ -74,6 +98,18 @@ object Art {
     /** One-column vertical blends, stretched over the sky and the soil bands. */
     const val SKY = "sky"
     const val SOIL = "soil"
+
+    /**
+     * The part that turns over a plant's mouth, or null for a sprite that is one piece. Body and
+     * part are baked on the same canvas, which is what lets [PlantRig.draw] lay one over the other
+     * and turn the upper lobe about its knuckle.
+     */
+    fun jawOf(body: String): String? = when (body) {
+        SNAPPER -> SNAPPER_JAW
+        MAW -> MAW_JAW
+        MAW_ANGRY -> MAW_JAW_ANGRY
+        else -> null
+    }
 }
 
 /**
@@ -141,7 +177,8 @@ class ArtAtlas : Disposable {
         sprites[Art.SPROUT] = sprout()
         sprites[Art.SNAPPER] = snapper()
         sprites[Art.THISTER] = thister()
-        sprites[Art.BUD] = bud()
+        sprites[Art.BUD] = bud(primed = false)
+        sprites[Art.BUD_PRIMED] = bud(primed = true)
         sprites[Art.BONE] = bone(length = 26, thickness = 6)
         sprites[Art.BONE_SHORT] = bone(length = 14, thickness = 5)
         sprites[Art.SKULL] = skull(open = false)
@@ -170,6 +207,21 @@ class ArtAtlas : Disposable {
         sprites[Art.ROCK] = rock()
         sprites[Art.SKY] = skyBlend()
         sprites[Art.SOIL] = soilBlend()
+
+        // The two kings that come after the flower are registered last, and not beside the first
+        // one where they belong by name. The shelf packer below fills its first rows to the last
+        // texel, so four regions inserted in the middle split a full row and the sheet jumps to
+        // 2048 texels - twice the texture for the same picture. Appended here they take the clear
+        // space under the sky column, and the atlas stays the one 1024x1024 texture it was.
+        sprites[Art.MAW] = maw(angry = false)
+        sprites[Art.MAW_ANGRY] = maw(angry = true)
+        sprites[Art.THORN] = thorn(angry = false)
+        sprites[Art.THORN_ANGRY] = thorn(angry = true)
+        // The three jaws are appended for the same reason their bodies are: they take what is left
+        // of the king row, they are no taller than it already is, and the sheet stays one texture.
+        sprites[Art.SNAPPER_JAW] = snapperJaw()
+        sprites[Art.MAW_JAW] = mawJawHead(angry = false)
+        sprites[Art.MAW_JAW_ANGRY] = mawJawHead(angry = true)
 
         // Shelf packing: rows of blocks, trivially debuggable and good enough for the
         // whole set. Offsets and sizes are in texels, the region keeps the design size.
@@ -452,124 +504,836 @@ class ArtAtlas : Disposable {
         return b
     }
 
-    /** The flower boss: yellow petals, a cream face, a green stem. */
+    // ---------------------------------------------------------------------
+    // Botanical primitives
+    // ---------------------------------------------------------------------
+
+    /**
+     * A stem: a dark rind, a lighter core and one pale stroke laid along the sunlit side. Every
+     * plant in the game is held up by these three capsules, and none of them is a rectangle.
+     */
+    private fun stem(
+        b: SpriteBrush,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        thickness: Float,
+        rind: Color = Palette.LEAF_DARK,
+        core: Color = Palette.LEAF,
+        lit: Color = Palette.LEAF_LIGHT,
+        alpha: Float = 1f,
+    ) {
+        val dx = x1 - x0
+        val dy = y1 - y0
+        val len = max(0.01f, hypot(dx, dy))
+        // Perpendicular to the stroke, flipped so the light always sits on the left half: the sun
+        // of this world stands up and to the left of every board.
+        var px = -dy / len
+        var py = dx / len
+        if (px > 0f) {
+            px = -px
+            py = -py
+        }
+        val off = thickness * 0.34f
+        b.capsule(x0, y0, x1, y1, thickness, rind, alpha)
+        b.capsule(x0, y0, x1, y1, thickness * 0.68f, core, alpha)
+        b.capsule(x0 + px * off, y0 + py * off, x1 + px * off, y1 + py * off, thickness * 0.2f, lit, 0.7f * alpha)
+    }
+
+    /**
+     * A leaf from base to tip: a turned ellipse for the belly, a triangle for the point, a midrib
+     * and two pairs of veins coming off it.
+     *
+     * Flat green ellipses were the biggest single reason the plants read as cut paper. A real
+     * leaf tapers to a point, carries a spine down its middle, is darker along the seam it folds
+     * on, and never sits exactly horizontal.
+     */
+    private fun leaf(
+        b: SpriteBrush,
+        baseX: Float,
+        baseY: Float,
+        tipX: Float,
+        tipY: Float,
+        width: Float,
+        fill: Color = Palette.LEAF,
+        edge: Color = Palette.LEAF_DARK,
+        lit: Color = Palette.LEAF_LIGHT,
+        alpha: Float = 1f,
+    ) {
+        val dx = tipX - baseX
+        val dy = tipY - baseY
+        val len = max(0.01f, hypot(dx, dy))
+        val ux = dx / len
+        val uy = dy / len
+        val angle = atan2(dy, dx)
+        val px = -uy * width * 0.5f
+        val py = ux * width * 0.5f
+        val bellyX = baseX + ux * len * 0.4f
+        val bellyY = baseY + uy * len * 0.4f
+        val belly = len * 0.44f
+
+        b.ellipsef(bellyX, bellyY, belly + 0.32f, width * 0.5f + 0.32f, angle, edge, alpha)
+        b.ellipsef(bellyX, bellyY, belly, width * 0.5f, angle, fill, alpha)
+
+        // The point, built on the shoulders where the ellipse is widest.
+        val shX = baseX + ux * len * 0.68f
+        val shY = baseY + uy * len * 0.68f
+        b.trif(shX + px, shY + py, shX - px, shY - py, tipX + ux * 0.45f, tipY + uy * 0.45f, edge, alpha)
+        b.trif(
+            shX + px * 0.62f, shY + py * 0.62f, shX - px * 0.62f, shY - py * 0.62f,
+            tipX - ux * 0.2f, tipY - uy * 0.2f, fill, alpha,
+        )
+        // The underside is in shade along the lower seam, whichever way the leaf points.
+        val down = if (uy >= 0f) 1f else -1f
+        b.ellipsef(bellyX + ux * 0.2f + px * down * 0.42f, bellyY + uy * 0.2f + py * down * 0.42f,
+            belly * 0.72f, width * 0.18f, angle, edge, 0.4f * alpha)
+
+        b.capsule(baseX + ux * 0.5f, baseY + uy * 0.5f, tipX - ux * width * 0.5f, tipY - uy * width * 0.5f,
+            width * 0.055f, lit, 0.8f * alpha)
+        for (t in floatArrayOf(0.3f, 0.52f, 0.72f)) {
+            val vx = baseX + ux * len * t
+            val vy = baseY + uy * len * t
+            val spread = width * (0.4f - t * 0.16f)
+            b.capsule(vx, vy, vx + ux * width * 0.2f - uy * spread, vy + uy * width * 0.2f + ux * spread,
+                width * 0.03f, lit, 0.4f * alpha)
+            b.capsule(vx, vy, vx + ux * width * 0.2f + uy * spread, vy + uy * width * 0.2f - ux * spread,
+                width * 0.03f, lit, 0.4f * alpha)
+        }
+    }
+
+    /**
+     * A stroke that narrows from [fromWidth] to [toWidth] - a thorn, a fang, a blade of grass, a
+     * tendril.
+     *
+     * A capsule is as thick at one end as at the other, which is why every pointed thing in the
+     * first art set was a triangle. Walking discs along the segment instead keeps the round
+     * cross-section of a real outgrowth and still finishes in a point.
+     */
+    private fun tapered(
+        b: SpriteBrush,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        fromWidth: Float,
+        toWidth: Float,
+        color: Color,
+        alpha: Float = 1f,
+    ) {
+        val len = max(0.01f, hypot(x1 - x0, y1 - y0))
+        val steps = max(2, (len * 3f).roundToInt())
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            b.discf(
+                x0 + (x1 - x0) * t,
+                y0 + (y1 - y0) * t,
+                (fromWidth + (toWidth - fromWidth) * t) * 0.5f,
+                color,
+                alpha,
+            )
+        }
+    }
+
+    /**
+     * One ray petal of a flower head, laid outwards from the disc: rounded where it joins the
+     * crown, widest past its middle and cleft at the end, which is exactly how the florets of a
+     * composite flower finish. [squash] shortens the vertical reach so a head reads as a disc
+     * seen slightly from the front rather than as a wheel.
+     */
+    private fun petalShape(
+        b: SpriteBrush,
+        cx: Float,
+        cy: Float,
+        angle: Float,
+        length: Float,
+        width: Float,
+        edge: Color,
+        fill: Color,
+        lit: Color,
+        squash: Float = 1f,
+    ) {
+        val ux = cos(angle)
+        val uy = sin(angle) * squash
+        val baseX = cx + ux * length * 0.26f
+        val baseY = cy + uy * length * 0.26f
+        val tipX = cx + ux * length
+        val tipY = cy + uy * length
+        val midX = (baseX + tipX) * 0.5f
+        val midY = (baseY + tipY) * 0.5f
+        val turn = atan2(tipY - baseY, tipX - baseX)
+        val span = max(0.01f, hypot(tipX - baseX, tipY - baseY) * 0.5f)
+
+        b.ellipsef(midX, midY, span + 0.3f, width * 0.5f + 0.3f, turn, edge)
+        b.ellipsef(midX, midY, span, width * 0.5f, turn, fill)
+        // Light down the middle of the petal, and the cleft at its end.
+        b.ellipsef(midX - ux * span * 0.18f, midY - uy * span * 0.18f, span * 0.6f, width * 0.24f, turn, lit, 0.45f)
+        val nx = tipX + ux * 0.5f
+        val ny = tipY + uy * 0.5f
+        b.trif(
+            nx - uy * width * 0.3f, ny + ux * width * 0.3f,
+            tipX - ux * 0.5f, tipY - uy * 0.5f,
+            nx + uy * width * 0.3f, ny - ux * width * 0.3f,
+            edge, 0.5f,
+        )
+    }
+
+    /** The flower king: a crown of ray petals around a seeded disc, on a leafy stem. */
     private fun flower(angry: Boolean): SpriteBrush {
-        val b = SpriteBrush(28, 30)
-        val petal = if (angry) Palette.RED else Palette.PETAL
-        val petalDark = if (angry) Color(0.55f, 0.10f, 0.16f, 1f) else Palette.PETAL_DARK
+        val b = SpriteBrush(PlantRigs.FLOWER.canvasWidth, PlantRigs.FLOWER.canvasHeight)
+        val petal = if (angry) Color(0.86f, 0.24f, 0.28f, 1f) else Palette.PETAL
+        val petalDark = if (angry) Color(0.46f, 0.08f, 0.14f, 1f) else Palette.PETAL_DARK
+        val petalLit = if (angry) Color(1f, 0.58f, 0.5f, 1f) else Color(1f, 0.95f, 0.66f, 1f)
+        val centerX = 14f
+        val centerY = 11.4f
 
-        // Stem and leaves behind the head.
-        b.rect(13, 18, 3, 12, Palette.LEAF_DARK)
-        b.rect(13, 18, 2, 12, Palette.LEAF)
-        b.ellipse(8, 23, 4, 2, Palette.LEAF)
-        b.ellipse(20, 25, 4, 2, Palette.LEAF)
-        b.line(5, 23, 11, 23, Palette.LEAF_DARK)
-        b.line(17, 25, 23, 25, Palette.LEAF_DARK)
+        // Stem and leaves first: everything else stands in front of them.
+        stem(b, 14.4f, 29.5f, 13.6f, 18.2f, 2.05f)
+        leaf(b, 14.1f, 26.6f, 5.4f, 24.2f, 4.6f)
+        leaf(b, 13.9f, 23.4f, 22.6f, 21.4f, 4.2f)
 
-        // Eight petals around the centre.
-        val centerX = 14
-        val centerY = 11
-        for (index in 0 until 8) {
-            val angle = index * (6.2832f / 8f)
-            val px = centerX + (cos(angle) * 7f).toInt()
-            val py = centerY + (sin(angle) * 6f).toInt()
-            b.outlinedDisc(px, py, 4, petal, petalDark)
+        // Eleven petals turned out of the crown, alternating long and short so the rim of the
+        // head is not a perfect circle - no flower ever opened like a clock.
+        val count = if (angry) 12 else 11
+        for (index in 0 until count) {
+            val angle = index * (6.2832f / count) + 0.12f
+            val long = index % 2 == 0
+            petalShape(
+                b, centerX, centerY,
+                angle = angle,
+                length = if (long) 11.5f else 10.1f,
+                width = if (long) 5.4f else 4.5f,
+                edge = petalDark,
+                fill = petal,
+                lit = petalLit,
+                squash = 0.9f,
+            )
         }
 
-        // Face plate.
-        b.outlinedDisc(centerX, centerY, 6, Palette.SHIRT, Palette.OUTLINE)
+        // The disc of the head: a rind, a body, the underside in shade and one soft specular.
+        b.discf(centerX, centerY, 6.4f, petalDark)
+        b.discf(centerX, centerY, 5.9f, Color(0.97f, 0.92f, 0.76f, 1f))
+        b.ellipsef(centerX, centerY + 2.0f, 5.1f, 3.2f, 0f, petalDark, 0.2f)
+        b.ellipsef(centerX - 2.2f, centerY - 2.6f, 2.5f, 1.6f, -0.5f, Palette.WHITE, 0.28f)
+        // The florets: a ring of small discs, each a slightly different colour. Palette.jitter is
+        // deterministic, so the texture is the same on every run and on every device.
+        for (index in 0 until 13) {
+            val angle = index * (6.2832f / 13f) + 0.3f
+            val fx = centerX + cos(angle) * 4.7f
+            val fy = centerY + sin(angle) * 4.3f
+            b.discf(fx, fy, 0.62f, Palette.jitter(Color(0.70f, 0.50f, 0.22f, 1f), 0.18f, index))
+            b.px(fx.roundToInt(), fy.roundToInt(), Palette.WHITE, 0.25f)
+        }
+
+        // The face, on the disc and above the floret ring.
         if (angry) {
-            // Slanted brows and a jagged grin.
-            b.line(10, 8, 12, 10, Palette.OUTLINE)
-            b.line(18, 8, 16, 10, Palette.OUTLINE)
-            b.rect(11, 9, 2, 2, Palette.RED)
-            b.rect(15, 9, 2, 2, Palette.RED)
-            b.line(10, 14, 18, 14, Palette.MOUTH)
-            for (x in 11..17 step 2) b.px(x, 13, Palette.TOOTH)
-            for (x in 12..16 step 2) b.px(x, 15, Palette.TOOTH)
+            for (offset in floatArrayOf(-2.4f, 2.4f)) {
+                val ex = centerX + offset
+                b.capsule(ex + offset * 0.55f, centerY - 3.3f, ex - offset * 0.2f, centerY - 1.9f, 0.55f, Palette.OUTLINE)
+                b.ellipsef(ex, centerY - 0.4f, 1.5f, 1.7f, Palette.OUTLINE)
+                b.discf(ex, centerY - 0.5f, 0.95f, Palette.RED)
+                b.discf(ex - 0.35f, centerY - 0.9f, 0.4f, Palette.WHITE, 0.8f)
+            }
+            b.ellipsef(centerX, centerY + 3.0f, 3.1f, 1.5f, Palette.MOUTH)
+            for (index in 0 until 4) {
+                val tx = centerX - 2.3f + index * 1.55f
+                b.trif(tx, centerY + 1.9f, tx + 1.0f, centerY + 1.9f, tx + 0.5f, centerY + 3.3f, Palette.TOOTH)
+                b.trif(tx + 0.5f, centerY + 4.2f, tx + 1.5f, centerY + 4.2f, tx + 1.0f, centerY + 2.9f, Palette.TOOTH)
+            }
         } else {
-            b.rect(11, 9, 2, 3, Palette.OUTLINE)
-            b.rect(15, 9, 2, 3, Palette.OUTLINE)
-            b.px(11, 9, Palette.WHITE)
-            b.px(15, 9, Palette.WHITE)
-            b.line(10, 13, 18, 13, Palette.MOUTH)
-            b.line(10, 13, 10, 14, Palette.MOUTH)
-            b.line(18, 13, 18, 14, Palette.MOUTH)
-            for (x in 12..16 step 2) b.px(x, 13, Palette.TOOTH)
+            for (offset in floatArrayOf(-2.3f, 2.3f)) {
+                val ex = centerX + offset
+                b.ellipsef(ex, centerY - 0.9f, 1.5f, 1.95f, Palette.OUTLINE)
+                b.ellipsef(ex, centerY - 0.7f, 1.05f, 1.4f, Color(0.12f, 0.14f, 0.2f, 1f))
+                b.discf(ex - 0.4f, centerY - 1.5f, 0.5f, Palette.WHITE)
+            }
+            b.capsule(centerX - 2.4f, centerY + 3.1f, centerX + 2.4f, centerY + 3.1f, 0.45f, Palette.MOUTH)
+            b.capsule(centerX - 2.4f, centerY + 3.1f, centerX - 2.6f, centerY + 2.4f, 0.35f, Palette.MOUTH)
+            b.capsule(centerX + 2.4f, centerY + 3.1f, centerX + 2.6f, centerY + 2.4f, 0.35f, Palette.MOUTH)
+            for (dx in floatArrayOf(-0.9f, 0.9f)) b.px((centerX + dx).roundToInt(), (centerY + 3f).roundToInt(), Palette.TOOTH, 0.9f)
         }
         return b
     }
 
-    /** Basic plant: a small bulb with leaves and two dots for eyes. */
+    /**
+     * The king of maws: a stalk carrying three snap-trap heads, the middle one twice the size of
+     * the others and the only one with a face. A mouth is a silhouette no petal can imitate, so the
+     * second king reads as a different plant before a single shot of his is on the board. In his
+     * angry half all three traps are open, the bite is longer and the crown goes red.
+     *
+     * The colours below belong to him alone, so they are kept here rather than in [Palette], which
+     * stays the small set the whole game is drawn from.
+     */
+    private val mawJaw = Color(0.19f, 0.52f, 0.29f, 1f)
+    private val mawJawDark = Color(0.05f, 0.24f, 0.15f, 1f)
+    private val mawJawAngry = Color(0.60f, 0.16f, 0.26f, 1f)
+    private val mawJawAngryDark = Color(0.28f, 0.06f, 0.12f, 1f)
+    private val mawTongue = Color(0.86f, 0.34f, 0.44f, 1f)
+
+    private fun maw(angry: Boolean): SpriteBrush {
+        val rig = PlantRigs.MAW
+        val b = SpriteBrush(rig.canvasWidth, rig.canvasHeight)
+        val edge = if (angry) mawJawAngryDark else mawJawDark
+        val stalk = if (angry) mawJawAngry else Palette.LEAF
+
+        // The stalk and the two leaves wrapped around it, behind every head.
+        b.capsule(14.2f, 29.6f, 13.5f, 17.4f, 1.9f, edge)
+        b.capsule(14.2f, 29.6f, 13.5f, 17.4f, 1.1f, stalk)
+        b.capsule(13.8f, 26.4f, 6.4f, 23.6f, 1.5f, edge)
+        b.capsule(13.8f, 26.4f, 7.2f, 24.2f, 0.8f, stalk)
+        b.capsule(14.4f, 28.2f, 21.6f, 25.8f, 1.4f, edge)
+        b.capsule(14.4f, 28.2f, 20.9f, 26.4f, 0.75f, stalk)
+
+        // The two side heads first, so the crown comes out in front of them. They are kept inside
+        // the canvas with a texel to spare - a lobe clipped flat by the border is the one thing
+        // that would make this sprite read as a mistake - and small enough that the head with the
+        // face in it stays the dominant shape.
+        mawHead(b, cx = 6.6f, cy = 9.2f, size = 0.55f, lean = -0.8f, angry = angry, faced = false)
+        mawHead(b, cx = 21.4f, cy = 9.5f, size = 0.55f, lean = 0.8f, angry = angry, faced = false)
+        mawHead(b, cx = 14f, cy = 11.4f, size = 1f, lean = 0f, angry = angry, faced = true, part = MawPart.BODY)
+        return b
+    }
+
+    /**
+     * The king's crown head with its jaw off it: the upper lobe, the teeth that hang from it, the
+     * eyes and the points of the crown, all of which sit above the hinge and so have to go where
+     * the lobe goes. The two side traps stay shut and stay with the body - three mouths working at
+     * once would compete with the one the face is in, which is the same reason only one of them has
+     * eyes.
+     */
+    private fun mawJawHead(angry: Boolean): SpriteBrush {
+        val rig = PlantRigs.MAW
+        val b = SpriteBrush(rig.canvasWidth, rig.canvasHeight)
+        mawHead(b, cx = 14f, cy = 11.4f, size = 1f, lean = 0f, angry = angry, faced = true, part = MawPart.JAW)
+        return b
+    }
+
+    /** Which half of a trap head a bake paints. */
+    private enum class MawPart { WHOLE, BODY, JAW }
+
+    /**
+     * One trap: a dark cavity, the heavy lower lobe that carries the head, the upper lobe tipped
+     * forward by [lean] so the three of them point apart, and the two rows of teeth that meet
+     * across the gap.
+     *
+     * [faced] marks the crown head, and only it gets the eyes and the three points of a crown - a
+     * plant has no head to put one on, so it sits on the jaw instead, and it is what makes this a
+     * king rather than another, larger snapper.
+     *
+     * [part] splits the head for the crown trap alone. The cavity belongs to the body, so what
+     * shows when the lobe comes up is the dark of a mouth and not the sky through a hole where a
+     * head used to be.
+     */
+    private fun mawHead(
+        b: SpriteBrush,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        lean: Float,
+        angry: Boolean,
+        faced: Boolean,
+        part: MawPart = MawPart.WHOLE,
+    ) {
+        val jaw = if (angry) mawJawAngry else mawJaw
+        val edge = if (angry) mawJawAngryDark else mawJawDark
+        val rx = 7.2f * size
+        val ry = 5.4f * size
+        val gape = (if (angry) 2.4f else 1.05f) * size
+
+        val lowerY = cy + ry * 0.54f + gape * 0.72f
+        val upperY = cy - ry * 0.54f - gape * 0.72f
+
+        if (part != MawPart.JAW) {
+            b.ellipsef(cx, cy, rx * 0.95f, gape + 0.55f * size, edge)
+
+            b.ellipsef(cx, lowerY, rx, ry * 0.62f, edge)
+            b.ellipsef(cx, lowerY, rx - 0.5f * size, ry * 0.5f, jaw)
+            b.ellipsef(cx - rx * 0.34f, lowerY + ry * 0.16f, rx * 0.5f, ry * 0.2f, Palette.WHITE, 0.12f)
+        }
+
+        if (part != MawPart.BODY) {
+            b.ellipsef(cx + lean, upperY, rx, ry * 0.58f, edge)
+            b.ellipsef(cx + lean, upperY, rx - 0.5f * size, ry * 0.46f, jaw)
+            b.ellipsef(cx + lean - rx * 0.3f, upperY - ry * 0.18f, rx * 0.42f, ry * 0.18f, Palette.WHITE, 0.16f)
+        }
+
+        if (!faced) {
+            // A side trap is shut: a seam across the middle and two fangs hanging from the upper
+            // lobe. Four rows of teeth at this size read as noise, and three open mouths would
+            // compete with the one the face is in. Side heads are never baked apart.
+            if (part == MawPart.JAW) return
+            b.capsule(cx - rx * 0.78f, cy, cx + rx * 0.78f, cy, 0.42f * size, edge)
+            for (side in 0 until 2) {
+                val tx = cx + (if (side == 0) -rx * 0.44f else rx * 0.14f)
+                b.trif(
+                    tx, cy - gape * 0.5f, tx + 1.0f * size, cy - gape * 0.5f,
+                    tx + 0.5f * size, cy + 1.3f * size, Palette.TOOTH,
+                )
+            }
+            return
+        }
+
+        // The crown head is the open one: its teeth bite in from both lobes and cross past the
+        // middle, which is the thing the player reads as danger.
+        val bite = (if (angry) 2.1f else 1.4f) * size
+        for (index in 0 until 4) {
+            val tx = cx - rx * 0.66f + index * rx * 0.44f
+            val tooth = 1.15f * size
+            if (part != MawPart.BODY) {
+                b.trif(tx, cy - gape * 0.8f, tx + tooth, cy - gape * 0.8f, tx + tooth * 0.5f, cy - gape * 0.8f + bite, Palette.TOOTH)
+            }
+            if (part != MawPart.JAW) {
+                b.trif(tx, cy + gape * 0.8f, tx + tooth, cy + gape * 0.8f, tx + tooth * 0.5f, cy + gape * 0.8f - bite, Palette.TOOTH)
+            }
+        }
+        if (angry && part != MawPart.JAW) {
+            b.ellipsef(cx - rx * 0.18f, cy, rx * 0.4f, gape * 0.42f, mawTongue)
+        }
+        if (part == MawPart.BODY) return
+
+        // The eyes go on the upper jaw, above the teeth: a boss is drawn barely fifty pixels tall
+        // on a phone, and a face placed on the lower lobe reads as a chin with a mouth over it.
+        val eyeY = upperY + ry * 0.05f
+        for (offset in floatArrayOf(-rx * 0.34f, rx * 0.34f)) {
+            b.discf(cx + offset, eyeY, 1.35f * size, Palette.OUTLINE)
+            b.discf(cx + offset - 0.35f * size, eyeY - 0.4f * size, 0.55f * size, if (angry) Palette.RED else Palette.WHITE)
+        }
+
+        val crown = if (angry) Palette.RED else Palette.PETAL
+        val crownBase = upperY - ry * 0.5f
+        for (point in -1..1) {
+            val px = cx + lean + point * 3.4f
+            b.trif(px - 1.5f, crownBase + 1.2f, px + 1.5f, crownBase + 1.2f, px, crownBase - 2.4f, crown)
+            b.trif(px - 1.5f, crownBase + 1.2f, px - 0.2f, crownBase + 1.2f, px - 1.0f, crownBase - 1.4f, edge, 0.45f)
+        }
+    }
+
+    /**
+     * The king of thorns: a bramble ball in a stone pot the roots have split. The other two kings
+     * are round; this one is a fist of spikes, jagged on purpose, so a player who catches the board
+     * for a single frame knows which of the three is standing on it. His angry half is the plant in
+     * bloom - pale flowers at the tip of every other thorn, which is prettier and a good deal
+     * less safe.
+     */
+    private val thornBody = Color(0.29f, 0.36f, 0.22f, 1f)
+    private val thornBodyLit = Color(0.47f, 0.56f, 0.33f, 1f)
+    private val thornEdge = Color(0.09f, 0.14f, 0.10f, 1f)
+    private val thornBloom = Color(0.76f, 0.60f, 0.92f, 1f)
+
+    private fun thorn(angry: Boolean): SpriteBrush {
+        val b = SpriteBrush(PlantRigs.THORN.canvasWidth, PlantRigs.THORN.canvasHeight)
+        val centerX = 14f
+        val centerY = 12.4f
+
+        // The thorns grow out from under the ball, so only their tips show past it and none of
+        // them has to be measured against the body it is supposed to come out of. The reach is
+        // squashed vertically: the board is wide, and a tall silhouette would be drawn over the
+        // rows of his own shot.
+        val count = if (angry) 13 else 11
+        for (index in 0 until count) {
+            val angle = index * (6.2832f / count) + 0.24f
+            val ux = cos(angle)
+            val uy = sin(angle)
+            val baseX = centerX + ux * 5.6f
+            val baseY = centerY + uy * 5.0f
+            val tipX = centerX + ux * 11.6f
+            val tipY = centerY + uy * 9.8f
+            val half = 1.5f
+            b.trif(baseX - uy * half, baseY + ux * half, baseX + uy * half, baseY - ux * half, tipX, tipY, thornEdge)
+            b.trif(
+                baseX - uy * half * 0.45f, baseY + ux * half * 0.45f,
+                baseX + uy * half * 0.45f, baseY - ux * half * 0.45f,
+                tipX, tipY, Palette.BONE_SHADE, 0.8f,
+            )
+        }
+
+        // The bramble: rim, body, a sheen pushed up-left so it is a ball and not a disc, and three
+        // strokes of the weave the branches are packed in.
+        b.discf(centerX, centerY, 8.2f, thornEdge)
+        b.discf(centerX, centerY, 7.5f, thornBody)
+        b.discf(centerX - 1.1f, centerY - 1.3f, 6.0f, thornBodyLit, 0.6f)
+        b.ellipsef(centerX + 3.2f, centerY + 4.1f, 3.6f, 2.7f, thornEdge, 0.35f)
+        b.capsule(centerX - 6.2f, centerY - 2.6f, centerX + 1.4f, centerY - 6.2f, 0.5f, thornEdge, 0.45f)
+        b.capsule(centerX - 5.0f, centerY + 4.6f, centerX + 4.2f, centerY + 1.2f, 0.5f, thornEdge, 0.4f)
+        b.capsule(centerX - 6.6f, centerY + 1.0f, centerX - 2.2f, centerY + 6.0f, 0.45f, thornEdge, 0.35f)
+
+        // The face: two eyes under brows slanted in toward the middle and a mouth that is not
+        // smiling. The flower king grins, this one does not.
+        val eye = if (angry) Palette.RED else Palette.BONE
+        for (offset in floatArrayOf(-3.0f, 3.0f)) {
+            val ex = centerX + offset
+            b.capsule(ex + offset * 0.25f, centerY - 3.7f, ex - offset * 0.55f, centerY - 2.3f, 0.62f, thornEdge)
+            b.discf(ex, centerY - 0.3f, 1.7f, thornEdge)
+            b.discf(ex, centerY - 0.3f, 1.05f, eye)
+            b.discf(ex - 0.3f, centerY - 0.7f, 0.4f, Palette.WHITE, 0.75f)
+        }
+        b.rectf(centerX - 3.4f, centerY + 3.9f, 6.8f, 1.1f, thornEdge)
+        b.trif(centerX - 2.3f, centerY + 3.9f, centerX - 0.9f, centerY + 3.9f, centerX - 1.6f, centerY + 2.4f, Palette.TOOTH)
+
+        // The pot, drawn over the thorns that come down into it: a stone tub, its left half lit.
+        b.trif(5.0f, 20.4f, 23.0f, 20.4f, 19.4f, 29.6f, Palette.STONE_DARK)
+        b.trif(5.0f, 20.4f, 19.4f, 29.6f, 8.6f, 29.6f, Palette.STONE)
+        b.rectf(3.6f, 18.8f, 20.8f, 2.5f, Palette.STONE_DARK)
+        b.rectf(3.6f, 18.8f, 20.8f, 1.0f, Palette.STONE)
+        b.rectf(8.4f, 28.6f, 11.2f, 1.0f, Palette.STONE_DARK)
+
+        if (angry) {
+            // The split the roots have made of it, and the bloom on every other thorn tip.
+            b.capsule(11.6f, 21.4f, 13.4f, 24.6f, 0.45f, thornEdge, 0.8f)
+            b.capsule(13.4f, 24.6f, 11.9f, 27.6f, 0.45f, thornEdge, 0.8f)
+            for (index in 0 until count step 2) {
+                val angle = index * (6.2832f / count) + 0.24f
+                val tipX = centerX + cos(angle) * 11.6f
+                val tipY = centerY + sin(angle) * 9.8f
+                b.discf(tipX, tipY, 1.7f, thornBloom)
+                b.discf(tipX, tipY, 0.8f, Palette.PETAL)
+            }
+        }
+        return b
+    }
+
+    /**
+     * The smallest plant: a seedling. A bent stem with two true leaves, a soft bulb for a head
+     * sitting in two sepals, and the short shoot on top that a seedling is named for.
+     *
+     * It used to be a disc with two rectangles for eyes. The eyes are still there - every plant in
+     * this game has a face, and it is what makes a board of them read as characters - but they are
+     * almonds with a pupil and a specular now, and everything around them is a stem, a leaf or a
+     * sepal instead of a block.
+     */
     private fun sprout(): SpriteBrush {
-        val b = SpriteBrush(18, 20)
-        b.rect(8, 14, 2, 5, Palette.LEAF_DARK)
-        b.ellipse(5, 16, 3, 2, Palette.LEAF)
-        b.ellipse(13, 16, 3, 2, Palette.LEAF)
-        b.outlinedDisc(9, 9, 6, Palette.LEAF_LIGHT, Palette.LEAF_DARK)
-        b.disc(7, 7, 2, Palette.WHITE)
-        b.px(6, 6, Palette.WHITE)
-        b.tri(9, 1, 7, 5, 11, 5, Palette.LEAF)
-        b.rect(6, 9, 2, 2, Palette.OUTLINE)
-        b.rect(11, 9, 2, 2, Palette.OUTLINE)
-        b.line(7, 12, 11, 12, Palette.OUTLINE)
+        val b = SpriteBrush(PlantRigs.SPROUT.canvasWidth, PlantRigs.SPROUT.canvasHeight)
+
+        // Stem and leaves go behind the head, so the head reads as the top of one plant and not
+        // as a disc floating over a pile of parts.
+        stem(b, 9.3f, 19.5f, 8.6f, 12.8f, 1.15f)
+        leaf(b, 9.0f, 16.6f, 2.6f, 18.4f, 3.2f)
+        leaf(b, 8.9f, 15.0f, 15.4f, 16.8f, 3.0f)
+
+        // The bulb: a rind, a body pushed down-right so the rind stays a crescent of light
+        // instead of a ring, the underside in shade and one soft specular where the sun hits.
+        b.ellipsef(9f, 8.6f, 5.5f, 5.2f, Palette.LEAF_DARK)
+        b.ellipsef(9f, 8.6f, 5.1f, 4.8f, Palette.LEAF_LIGHT)
+        b.ellipsef(9.5f, 9.0f, 4.5f, 4.2f, Palette.LEAF)
+        b.ellipsef(11.0f, 11.2f, 2.6f, 1.9f, 0f, Palette.LEAF_DARK, 0.38f)
+        b.ellipsef(7.0f, 6.3f, 2.2f, 1.5f, -0.5f, Palette.WHITE, 0.16f)
+
+        // The two sepals the bulb sits in, and the shoot above it.
+        leaf(b, 9f - 1.2f, 13.2f, 9f - 4.8f, 10.8f, 2.2f)
+        leaf(b, 9f + 1.2f, 13.2f, 9f + 4.8f, 10.8f, 2.2f)
+        stem(b, 9.2f, 4.6f, 9.7f, 2.4f, 0.62f)
+        leaf(b, 9.5f, 3.0f, 6.9f, 1.6f, 1.9f)
+        leaf(b, 9.6f, 2.9f, 12.1f, 1.7f, 1.9f)
+
+        for (side in intArrayOf(-1, 1)) {
+            val ex = 9f + side * 2.3f
+            b.ellipsef(ex, 8.4f, 1.45f, 1.85f, Palette.OUTLINE)
+            b.ellipsef(ex, 8.6f, 1.0f, 1.35f, Color(0.10f, 0.16f, 0.12f, 1f))
+            b.discf(ex - 0.4f, 8.0f, 0.48f, Palette.WHITE)
+        }
+        b.capsule(7.5f, 11.0f, 10.5f, 11.0f, 0.4f, Palette.OUTLINE)
+        b.px(9, 11, Palette.TOOTH, 0.85f)
         return b
     }
 
-    /** Lunging plant: an open maw with fangs. */
+    /**
+     * The lunging plant: a Venus flytrap. Two lobes hinged at the right and open to the left, each
+     * with the red inner face, a fringe of cilia along the rim that meets in the gap and three
+     * trigger hairs inside.
+     *
+     * The trap is the silhouette, so it is built as two shapes with air between them. A disc with a
+     * mouth painted across it - which is what this was - reads as a round plant that is shouting,
+     * and not as something that is about to close on you.
+     *
+     * The lobes are baked apart, and [snapperJaw] is the one that moves: a trap that cannot shut is
+     * a shape, and every second of this plant's fight is about it shutting. Zero degrees of the jaw
+     * is the pose the two canvases were drawn in, so the rest state is exactly the sprite that has
+     * always been on the board - and the wind-up lifts the lobe above it, the bite brings it down.
+     */
     private fun snapper(): SpriteBrush {
-        val b = SpriteBrush(20, 18)
-        b.outlinedDisc(10, 9, 7, Palette.LEAF, Palette.LEAF_DARK)
-        // Mouth cavity.
-        b.ellipse(10, 9, 5, 3, Palette.MOUTH)
-        b.line(5, 9, 15, 9, Palette.OUTLINE)
-        // Fangs top and bottom.
-        b.tri(7, 6, 9, 6, 8, 9, Palette.TOOTH)
-        b.tri(11, 6, 13, 6, 12, 9, Palette.TOOTH)
-        b.tri(8, 12, 10, 12, 9, 9, Palette.TOOTH)
-        b.tri(12, 12, 14, 12, 13, 9, Palette.TOOTH)
-        b.rect(3, 3, 2, 2, Palette.LEAF_LIGHT)
-        b.rect(15, 3, 2, 2, Palette.LEAF_LIGHT)
-        b.px(6, 4, Palette.RED)
-        b.px(13, 4, Palette.RED)
+        val rig = PlantRigs.SNAPPER
+        val b = SpriteBrush(rig.canvasWidth, rig.canvasHeight)
+
+        // The leaf it grows from, behind the head, and the lobe that carries it.
+        stem(b, 18.4f, 17.6f, 16.9f, 11.8f, 1.3f)
+        leaf(b, 17.6f, 15.0f, 12.6f, 17.2f, 3.2f)
+        snapperLobe(b, upper = false)
         return b
     }
 
-    /** Armoured plant in a pot, drops board hazards. */
-    private fun thister(): SpriteBrush {
-        val b = SpriteBrush(20, 24)
-        // Spiky ball.
-        for (index in 0 until 10) {
-            val angle = index * (6.2832f / 10f)
-            val outerX = 10 + (cos(angle) * 8f).toInt()
-            val outerY = 9 + (sin(angle) * 8f).toInt()
-            b.tri(10, 9, outerX, outerY, 10 + (cos(angle + 0.3f) * 5f).toInt(), 9 + (sin(angle + 0.3f) * 5f).toInt(), Palette.LEAF_DARK)
+    /** The upper half of the trap, turned about the knuckle [PlantRigs] puts at the back of its mouth. */
+    private fun snapperJaw(): SpriteBrush {
+        val rig = PlantRigs.SNAPPER
+        val b = SpriteBrush(rig.canvasWidth, rig.canvasHeight)
+        snapperLobe(b, upper = true)
+
+        // The eyes go on the outer face of the upper lobe, along the axis it is turned on: a trap
+        // has no head to put them in, and eyes that float off the silhouette read as a mistake.
+        for (index in 0 until 2) {
+            val ex = 11.3f + index * 2.5f
+            val ey = 3.5f - index * 0.7f
+            b.ellipsef(ex, ey, 1.3f, 1.6f, Palette.OUTLINE)
+            b.ellipsef(ex, ey + 0.2f, 0.88f, 1.12f, Color(0.12f, 0.18f, 0.14f, 1f))
+            b.discf(ex - 0.35f, ey - 0.5f, 0.42f, Palette.WHITE)
         }
-        b.outlinedDisc(10, 9, 5, Palette.SLIME, Palette.LEAF_DARK)
-        b.rect(8, 8, 2, 2, Palette.OUTLINE)
-        b.rect(11, 8, 2, 2, Palette.OUTLINE)
-        // Pot.
-        b.tri(4, 15, 16, 15, 14, 23, Palette.POT)
-        b.tri(16, 15, 4, 15, 6, 23, Palette.POT)
-        b.rect(3, 14, 14, 2, Palette.POT_DARK)
-        b.line(5, 23, 15, 23, Palette.POT_DARK)
         return b
     }
 
-    /** Boss-summoned homing mine. */
-    private fun bud(): SpriteBrush {
-        val b = SpriteBrush(14, 14)
-        b.outlinedDisc(7, 8, 5, Palette.SLIME, Palette.LEAF_DARK)
+    /** One lobe of the trap: the blade, its inner face, the cilia that interlock and the hairs inside. */
+    private fun snapperLobe(b: SpriteBrush, upper: Boolean) {
+        val inner = Color(0.74f, 0.26f, 0.32f, 1f)
+        val innerLit = Color(0.90f, 0.52f, 0.54f, 1f)
+        val s = if (upper) -1f else 1f
+        val cy = 9.1f + s * 3.9f
+        val turn = s * 0.3f
+        b.ellipsef(9.8f, cy, 6.6f, 3.4f, turn, Palette.LEAF_DARK)
+        b.ellipsef(9.8f, cy, 6.2f, 3.0f, turn, if (upper) Palette.LEAF else mawJaw)
+        // The inner face and the wet sheen on it.
+        b.ellipsef(9.2f, cy - s * 1.0f, 5.2f, 1.7f, turn, inner)
+        b.ellipsef(7.4f, cy - s * 1.3f, 2.4f, 0.7f, turn, innerLit, 0.5f)
+        // Cilia: the rim teeth that interlock when it shuts.
         for (index in 0 until 5) {
-            val angle = Math.PI / 5 * index - 1.2
-            val px = 7 + (cos(angle) * 5f).toInt()
-            val py = 5 + (sin(angle) * 3f).toInt()
-            b.disc(px, py, 2, Palette.PETAL)
+            val t = index / 4f
+            val ax = 4.4f + t * 8.4f
+            val ay = cy - s * (2.4f - t * 0.5f)
+            b.trif(ax - 0.42f, ay, ax + 0.42f, ay, ax - s * 0.5f, ay - s * 2.3f, Palette.LEAF_DARK)
+            b.trif(ax - 0.24f, ay - s * 0.2f, ax + 0.24f, ay - s * 0.2f, ax - s * 0.4f, ay - s * 1.9f, Palette.TOOTH, 0.72f)
         }
-        b.rect(5, 8, 2, 2, Palette.OUTLINE)
-        b.rect(9, 8, 2, 2, Palette.OUTLINE)
-        b.px(4, 6, Palette.WHITE, 0.7f)
+        for (index in 0 until 3) {
+            val hx = 6.8f + index * 2.6f
+            b.capsule(hx, cy - s * 0.9f, hx - 0.7f, cy - s * 2.0f, 0.16f, innerLit, 0.8f)
+        }
+    }
+
+    /**
+     * The armoured plant: a thistle in a terracotta pot. A globe of spiny bracts with a tuft of
+     * purple filaments out of the top, two leaves on a ribbed stem, and a pot with a lit rim, an
+     * inner shadow and one chip out of it - the pot used to be two triangles of one flat colour.
+     */
+    private fun thister(): SpriteBrush {
+        val b = SpriteBrush(PlantRigs.THISTER.canvasWidth, PlantRigs.THISTER.canvasHeight)
+        val filament = Color(0.66f, 0.44f, 0.80f, 1f)
+        val filamentLit = Color(0.86f, 0.72f, 0.95f, 1f)
+        val clay = Color(0.72f, 0.36f, 0.22f, 1f)
+        val clayDark = Color(0.44f, 0.19f, 0.12f, 1f)
+
+        // Stem and leaves, behind the head and into the pot.
+        stem(b, 10.2f, 20.0f, 9.8f, 12.6f, 1.25f)
+        leaf(b, 10.0f, 17.8f, 3.6f, 19.6f, 3.0f)
+        leaf(b, 10.0f, 15.6f, 16.4f, 17.6f, 2.8f)
+
+        // The bracts first, so only their tips show past the globe and none of them has to be
+        // measured against the body it is supposed to grow out of.
+        for (index in 0 until 9) {
+            val t = index / 8f
+            val bx = 5.6f + t * 8.8f
+            val by = 11.6f - sin(t * 3.1416f) * 1.4f
+            val tipX = bx + (bx - 10f) * 0.26f
+            val tipY = by - 5.2f - sin(t * 3.1416f) * 0.8f
+            b.trif(bx - 0.8f, by, bx + 0.8f, by, tipX, tipY, Palette.LEAF_DARK)
+            b.trif(bx - 0.34f, by - 0.5f, bx + 0.26f, by - 0.5f, tipX, tipY + 0.8f, Palette.BONE_SHADE, 0.65f)
+        }
+
+        // The globe the bracts close over.
+        b.ellipsef(10f, 9.6f, 5.1f, 4.5f, Palette.LEAF_DARK)
+        b.ellipsef(10f, 9.6f, 4.7f, 4.1f, Palette.SLIME)
+        b.ellipsef(10.6f, 10.4f, 3.9f, 3.1f, 0f, Palette.LEAF)
+        b.ellipsef(11.8f, 11.8f, 2.2f, 1.4f, 0f, Palette.LEAF_DARK, 0.4f)
+        b.ellipsef(8.0f, 7.6f, 2.0f, 1.2f, -0.4f, Palette.WHITE, 0.18f)
+        // Ribs, the way a thistle head is segmented.
+        for (offset in floatArrayOf(-2.4f, 0f, 2.4f)) {
+            b.capsule(10f + offset * 1.15f, 5.7f, 10f + offset, 13.6f, 0.22f, Palette.LEAF_DARK, 0.35f)
+        }
+
+        // The tuft: filaments out of the crown, each a stroke with a lit bead on its end.
+        for (index in 0 until 11) {
+            val t = index / 10f
+            val angle = -1.5708f + (t - 0.5f) * 1.7f
+            val ox = 10f + cos(angle) * 1.4f
+            val oy = 6.2f + sin(angle) * 0.7f
+            val len = 3.0f + (1f - abs(t - 0.5f) * 2f) * 1.6f
+            val tx = ox + cos(angle) * len
+            val ty = oy + sin(angle) * len
+            b.capsule(ox, oy, tx, ty, 0.26f, filament)
+            b.discf(tx, ty, 0.4f, filamentLit)
+        }
+        b.glowf(10f, 3.6f, 4.0f, filament, 2f, 0.14f)
+
+        // The pot, drawn over the bottom of the stem: a tapered tub, its left half lit, the
+        // inside in shadow under the rim, one chip off the foot.
+        b.trif(4.4f, 20.4f, 15.6f, 20.4f, 13.4f, 23.8f, clayDark)
+        b.trif(4.4f, 20.4f, 13.4f, 23.8f, 6.6f, 23.8f, clay)
+        b.rectf(3.4f, 18.8f, 13.2f, 2.1f, clayDark)
+        b.rectf(3.4f, 18.8f, 13.2f, 0.9f, clay)
+        b.rectf(4.2f, 19.6f, 11.6f, 0.6f, Color(0.22f, 0.11f, 0.07f, 1f), 0.5f)
+        b.trif(12.4f, 21.2f, 14.2f, 20.8f, 13.6f, 22.6f, clayDark, 0.55f)
+        b.line(6, 23, 8, 23, clayDark)
+
+        // The face, on the globe.
+        for (side in intArrayOf(-1, 1)) {
+            val ex = 10f + side * 2.2f
+            b.ellipsef(ex, 9.4f, 1.4f, 1.75f, Palette.OUTLINE)
+            b.ellipsef(ex, 9.6f, 0.95f, 1.3f, Color(0.12f, 0.20f, 0.14f, 1f))
+            b.discf(ex - 0.35f, 8.9f, 0.45f, Palette.WHITE)
+        }
+        b.capsule(8.5f, 12.1f, 11.5f, 12.1f, 0.4f, Palette.OUTLINE)
         return b
+    }
+
+    /**
+     * The homing mine of the rotating waves: a flower bud that is really a bomb, and that is
+     * drawn as one. Three petals close over a bulb, the calyx leaves hold it from below, and a
+     * curled shoot with a bead on its end lies across the top - the fuse. [primed] is the same
+     * plant one breath before it pops: the petals thrown back, the seeds it bursts into already
+     * showing around a lit core, the eyes gone to slits.
+     *
+     * The three colours below belong to this plant alone, so they are kept here rather than in
+     * [Palette], which stays the small set the whole game is drawn from.
+     */
+    private val budDeep = Color(0.05f, 0.26f, 0.15f, 1f)
+    private val budCore = Color(1f, 0.55f, 0.2f, 1f)
+    private val budSeed = Color(0.30f, 0.22f, 0.16f, 1f)
+
+    /** The bulb: every petal, leaf and eye of the bud is measured against these. */
+    private val budHeadX = 9f
+    private val budHeadY = 8.5f
+    private val budHeadRadiusX = 5.5f
+    private val budHeadRadiusY = 6.2f
+
+    private fun bud(primed: Boolean): SpriteBrush {
+        val b = SpriteBrush(PlantRigs.BUD.canvasWidth, PlantRigs.BUD.canvasHeight)
+
+        // The stalk, behind everything.
+        b.capsule(9f, 13.6f, 8.6f, 15.6f, 1.05f, budDeep)
+        b.capsule(9f, 13.6f, 8.8f, 15.3f, 0.5f, Palette.LEAF_DARK)
+
+        // The fuse shoot: a curl off the tip of the petals with a bead at its end.
+        b.capsule(9.5f, 3.3f, 11.5f, 1.7f, 0.6f, budDeep)
+        b.capsule(11.5f, 1.7f, 13.1f, 2.2f, 0.45f, budDeep)
+        b.capsule(9.7f, 3.2f, 11.4f, 2.0f, 0.24f, Palette.LEAF, 0.9f)
+        if (primed) {
+            b.discf(13.5f, 2.2f, 1.8f, budCore, 0.5f)
+            b.discf(13.5f, 2.2f, 1.0f, Palette.PETAL)
+            b.discf(13.2f, 1.9f, 0.5f, Palette.WHITE)
+            b.capsule(14.7f, 1.1f, 15.7f, 0.7f, 0.22f, Palette.PETAL)
+            b.capsule(14.9f, 3.0f, 15.9f, 3.3f, 0.22f, Palette.PETAL)
+        } else {
+            b.discf(13.3f, 2.2f, 1.0f, Palette.LEAF_DARK)
+            b.discf(13.0f, 1.9f, 0.55f, Palette.LEAF_LIGHT)
+        }
+
+        // The bulb: a dark outline, a lit rim left where the sun comes from, the mid body
+        // pushed down-right so the rim stays a crescent instead of a ring.
+        val cx = budHeadX
+        val cy = budHeadY
+        b.ellipsef(cx, cy, budHeadRadiusX + 0.55f, budHeadRadiusY + 0.55f, budDeep)
+        b.ellipsef(cx, cy, budHeadRadiusX, budHeadRadiusY, Palette.LEAF_LIGHT)
+        b.ellipsef(cx + 0.4f, cy + 0.5f, budHeadRadiusX - 0.55f, budHeadRadiusY - 0.6f, Palette.LEAF)
+        b.ellipsef(cx + 2.2f, cy + 3.2f, 2.9f, 2.3f, Palette.LEAF_DARK, 0.42f)
+        b.ellipsef(cx - 2.3f, cy - 3.1f, 1.8f, 2.2f, Palette.WHITE, 0.14f)
+
+        if (!primed) {
+            // Two petals wrapping the bulb from the sides, then the middle one closing over
+            // them - which is what makes this a bud and not another round green head.
+            budSidePetal(b, -1f)
+            budSidePetal(b, 1f)
+            budMiddlePetal(b)
+        } else {
+            // Thrown open: the petals flung sideways, the core lit, five of the seeds it is
+            // about to scatter already packed around it.
+            budBurstPetal(b, -1f)
+            budBurstPetal(b, 1f)
+            b.ellipsef(cx, cy - 2.0f, 3.2f, 3.0f, budDeep)
+            b.discf(cx, cy - 2.2f, 2.5f, budCore)
+            b.discf(cx, cy - 2.2f, 1.55f, Palette.PETAL)
+            b.discf(cx - 0.5f, cy - 2.7f, 0.8f, Palette.WHITE)
+            for (index in 0 until 5) {
+                val angle = index * 1.2566f + 0.5f
+                val seedX = cx + cos(angle) * 2.2f
+                val seedY = cy - 2.2f + sin(angle) * 2.1f
+                b.discf(seedX, seedY, 0.5f, budSeed)
+                b.px(seedX.roundToInt(), seedY.roundToInt(), Palette.WHITE, 0.35f)
+            }
+            // The light of the core spills over the petals around it.
+            b.glowf(cx, cy - 2.2f, 5.6f, budCore, 2f, 0.2f)
+        }
+
+        // The calyx, drawn over the lower petals so the bud sits in it.
+        budCalyxLeaf(b, -1f)
+        budCalyxLeaf(b, 1f)
+
+        // The face, high on the bulb where the petals are not.
+        val eyeY = cy - 1.1f
+        for (side in intArrayOf(-1, 1)) {
+            val eyeX = cx + side * 2.3f
+            if (primed) {
+                b.capsule(eyeX - 1.5f * side, eyeY - 2.1f, eyeX + 1.5f * side, eyeY - 1.2f, 0.5f, budDeep)
+                b.ellipsef(eyeX, eyeY, 1.5f, 1.6f, Palette.OUTLINE)
+                b.ellipsef(eyeX, eyeY, 1.05f, 0.6f, Palette.RED)
+                b.px((eyeX - side * 0.5f).roundToInt(), (eyeY - 0.4f).roundToInt(), Palette.WHITE, 0.85f)
+            } else {
+                b.capsule(eyeX - 1.6f * side, eyeY - 2.4f, eyeX + 1.2f * side, eyeY - 1.7f, 0.4f, budDeep)
+                b.ellipsef(eyeX, eyeY, 1.45f, 1.85f, Palette.OUTLINE)
+                b.discf(eyeX - 0.4f * side, eyeY - 0.6f, 0.55f, Palette.WHITE)
+            }
+        }
+        val mouth = (cy + 2.5f).roundToInt().toFloat()
+        if (primed) {
+            b.ellipsef(cx, mouth, 1.6f, 1.15f, Palette.OUTLINE)
+            b.px((cx - 0.8f).roundToInt(), (mouth - 0.6f).roundToInt(), Palette.TOOTH, 0.9f)
+            b.px((cx + 0.7f).roundToInt(), (mouth - 0.6f).roundToInt(), Palette.TOOTH, 0.9f)
+        } else {
+            // One design row of a mouth with two teeth breaking it, the same grin the other
+            // plants are drawn with.
+            b.capsule(cx - 1.5f, mouth, cx + 1.5f, mouth, 0.45f, Palette.OUTLINE)
+            b.px((cx - 0.9f).roundToInt(), mouth.roundToInt(), Palette.TOOTH, 0.9f)
+            b.px((cx + 0.7f).roundToInt(), mouth.roundToInt(), Palette.TOOTH, 0.9f)
+        }
+        return b
+    }
+
+    /** A petal wrapping the bulb from one side: dark edge, lighter plate, shade inside it. */
+    private fun budSidePetal(b: SpriteBrush, side: Float) {
+        val petalX = budHeadX + side * 3.1f
+        val petalY = budHeadY + 0.9f
+        b.ellipsef(petalX, petalY, 2.7f, 5.0f, budDeep)
+        b.ellipsef(petalX + side * 0.25f, petalY, 2.35f, 4.65f, if (side < 0f) Palette.LEAF_LIGHT else Palette.LEAF)
+        b.ellipsef(petalX + side * 0.9f, petalY + 1.2f, 1.3f, 3.0f, Palette.LEAF_DARK, 0.35f)
+    }
+
+    /** The petal that closes over the two side ones, pinched to a point at the top. */
+    private fun budMiddlePetal(b: SpriteBrush) {
+        val petalY = budHeadY + 0.5f
+        val cx = budHeadX
+        b.ellipsef(cx, petalY, 3.3f, 5.5f, budDeep)
+        b.ellipsef(cx, petalY, 3.0f, 5.2f, Palette.LEAF)
+        b.ellipsef(cx - 0.9f, petalY - 1.2f, 1.7f, 3.2f, Palette.LEAF_LIGHT, 0.55f)
+        b.ellipsef(cx + 1.4f, petalY + 2.4f, 1.4f, 2.4f, Palette.LEAF_DARK, 0.4f)
+        b.trif(cx - 2.6f, budHeadY - 3.7f, cx, budHeadY - 6.5f, cx + 2.6f, budHeadY - 3.7f, Palette.LEAF_LIGHT)
+        b.trif(cx - 1.9f, budHeadY - 3.9f, cx - 0.2f, budHeadY - 6.3f, cx + 0.6f, budHeadY - 3.9f, Palette.WHITE, 0.12f)
+        b.capsule(cx, budHeadY - 6.3f, cx, budHeadY - 3.5f, 0.26f, budDeep, 0.5f)
+    }
+
+    /** One of the two leaves the bud sits in, its tip rising along the side of the bulb. */
+    private fun budCalyxLeaf(b: SpriteBrush, side: Float) {
+        val baseX = budHeadX + side * 1.5f
+        val baseY = 14.6f
+        val tipX = budHeadX + side * 5.1f
+        val tipY = 9.0f
+        b.trif(baseX, baseY, tipX, tipY, budHeadX + side * 3.3f, 14.8f, budDeep)
+        b.trif(baseX - side * 0.2f, baseY - 0.6f, tipX - side * 0.6f, tipY + 1.1f, budHeadX + side * 3.0f, 14.2f, Palette.LEAF)
+        b.capsule(baseX - side * 0.4f, baseY - 1.1f, tipX - side * 0.9f, tipY + 1.9f, 0.22f, Palette.LEAF_LIGHT, 0.7f)
+    }
+
+    /** A petal thrown back from the open bud: broad, pointed, lit along its inner edge. */
+    private fun budBurstPetal(b: SpriteBrush, side: Float) {
+        val cx = budHeadX
+        val cy = budHeadY
+        val tipX = cx + side * 6.6f
+        val tipY = cy - 3.4f
+        b.trif(cx + side * 0.6f, cy - 1.0f, tipX, tipY, cx + side * 4.2f, cy + 2.6f, budDeep)
+        b.trif(cx + side * 1.0f, cy - 1.2f, tipX - side * 1.0f, tipY + 1.0f, cx + side * 3.8f, cy + 2.0f, Palette.LEAF_LIGHT)
+        b.capsule(cx + side * 1.3f, cy - 0.6f, tipX - side * 1.4f, tipY + 1.4f, 0.24f, Palette.WHITE, 0.2f)
     }
 
     // ---------------------------------------------------------------------
@@ -627,46 +1391,104 @@ class ArtAtlas : Disposable {
         return b
     }
 
+    /**
+     * A seed: flattened on the side it grew against its neighbours, dark where the coat folds
+     * under, with the pale scar of the hilum at one end. The round brown disc it replaced was the
+     * single most artificial shape on the board, because it is the one shot the player sees most.
+     */
     private fun seed(): SpriteBrush {
         val b = SpriteBrush(8, 8)
-        b.outlinedDisc(4, 4, 3, Color(0.42f, 0.34f, 0.26f, 1f), Palette.OUTLINE)
-        b.px(3, 2, Palette.WHITE, 0.55f)
-        b.px(5, 5, Palette.BLACK, 0.4f)
+        val coat = Color(0.42f, 0.30f, 0.20f, 1f)
+        val coatDark = Color(0.19f, 0.13f, 0.09f, 1f)
+        val coatLit = Color(0.68f, 0.53f, 0.36f, 1f)
+        b.ellipsef(4f, 4f, 3.2f, 2.75f, -0.45f, coatDark)
+        b.ellipsef(4.1f, 3.9f, 2.8f, 2.35f, -0.45f, coat)
+        // The belly, turned away from the light, and the ridge the two halves of the coat meet on.
+        b.ellipsef(4.6f, 5.0f, 2.3f, 1.25f, -0.45f, coatDark, 0.45f)
+        b.capsule(2.6f, 5.2f, 5.6f, 2.6f, 0.22f, coatDark, 0.5f)
+        b.ellipsef(3.1f, 2.9f, 1.15f, 0.6f, -0.45f, Palette.WHITE, 0.26f)
+        b.discf(5.7f, 5.5f, 0.45f, coatLit, 0.9f)
         return b
     }
 
+    /** A loose ray petal - the same shape as the crown of the king, thrown. */
     private fun petal(): SpriteBrush {
         val b = SpriteBrush(12, 8)
-        b.ellipse(6, 4, 5, 3, Palette.PETAL)
-        b.ellipse(5, 3, 3, 2, Palette.WHITE)
-        b.px(2, 4, Palette.PETAL_DARK)
-        b.px(10, 4, Palette.PETAL_DARK)
-        b.line(1, 5, 11, 5, Palette.PETAL_DARK)
+        petalShape(
+            b = b,
+            cx = 1.4f, cy = 4f, angle = 0f,
+            length = 9.5f, width = 6.7f,
+            edge = Palette.PETAL_DARK,
+            fill = Palette.PETAL,
+            lit = Color(1f, 0.95f, 0.66f, 1f),
+            squash = 0.96f,
+        )
+        // The nail it broke off at, still pale.
+        b.ellipsef(2.5f, 4f, 1.1f, 2.0f, 0f, Color(0.96f, 0.9f, 0.72f, 1f), 0.5f)
         return b
     }
 
+    /** A thorn: hardened stem tissue, leaning, with the two barbs that hold on to what passes. */
     private fun spike(): SpriteBrush {
         val b = SpriteBrush(10, 16)
-        b.tri(5, 0, 1, 14, 9, 14, Palette.BONE)
-        b.tri(5, 3, 3, 14, 7, 14, Palette.BONE_SHADE)
-        b.rect(2, 13, 6, 3, Palette.BONE_SHADE)
-        b.line(5, 0, 5, 12, Palette.WHITE)
+        val wood = Color(0.36f, 0.26f, 0.15f, 1f)
+        val woodDark = Color(0.15f, 0.10f, 0.07f, 1f)
+        val woodLit = Color(0.66f, 0.52f, 0.32f, 1f)
+        // The swelling at the base, where a thorn is not a separate object but the stem itself
+        // pushed out, goes on first so the blade stands in front of it.
+        b.ellipsef(5.2f, 14.7f, 3.2f, 1.7f, 0f, woodDark)
+        b.ellipsef(5.2f, 14.5f, 2.6f, 1.25f, 0f, wood)
+        b.ellipsef(4.4f, 14.2f, 1.2f, 0.5f, -0.2f, woodLit, 0.4f)
+        tapered(b, 5.2f, 15.2f, 4.1f, 1.1f, 4.0f, 0.05f, woodDark)
+        tapered(b, 5.2f, 15.0f, 4.2f, 1.6f, 3.0f, 0.05f, wood)
+        // One lit seam and one shaded seam: the blade is a cone, not a flat splinter.
+        tapered(b, 4.6f, 14.4f, 3.9f, 3.2f, 0.85f, 0.05f, woodLit, 0.55f)
+        tapered(b, 5.9f, 14.0f, 4.7f, 4.0f, 0.8f, 0.05f, woodDark, 0.5f)
+        for ((x0, y0, x1, y1) in listOf(
+            Barb(3.6f, 9.8f, 1.1f, 7.4f), Barb(6.6f, 6.7f, 8.9f, 4.5f),
+        )) {
+            tapered(b, x0, y0, x1, y1, 1.6f, 0.05f, woodDark)
+            tapered(b, x0, y0 - 0.1f, x1, y1 + 0.1f, 1.0f, 0.05f, wood)
+        }
         return b
     }
 
+    /** One segment of a bramble sweep: a stalk that wanders as it climbs, hooked on both sides. */
     private fun vine(): SpriteBrush {
         val b = SpriteBrush(14, 22)
-        for (row in 0 until 22) {
-            val wobble = (sin(row * 0.55f) * 2f).toInt()
-            b.rect(6 + wobble, row, 3, 1, Palette.LEAF)
-            if (row % 5 == 0) {
-                b.px(4 + wobble, row, Palette.LEAF_DARK)
-                b.px(10 + wobble, row, Palette.LEAF_DARK)
+        val rind = Color(0.06f, 0.27f, 0.16f, 1f)
+        val stalk = Color(0.17f, 0.48f, 0.25f, 1f)
+        val lit = Color(0.55f, 0.85f, 0.44f, 1f)
+        val nodes = 7
+        val xs = FloatArray(nodes)
+        val ys = FloatArray(nodes)
+        for (i in 0 until nodes) {
+            val t = i / (nodes - 1f)
+            xs[i] = 7f + sin(t * 7.4f) * 2.4f
+            ys[i] = 21.4f - t * 20.6f
+        }
+        for (i in 0 until nodes - 1) {
+            tapered(b, xs[i], ys[i], xs[i + 1], ys[i + 1], 3.1f, 2.5f, rind)
+            tapered(b, xs[i], ys[i], xs[i + 1], ys[i + 1], 2.2f, 1.7f, stalk)
+            tapered(b, xs[i] - 0.55f, ys[i], xs[i + 1] - 0.55f, ys[i + 1], 0.55f, 0.45f, lit, 0.5f)
+        }
+        // A hook on one side at every node, a leaf on the other: the two together are what make a
+        // bramble a bramble rather than a green column.
+        for (i in 1 until nodes - 1) {
+            val side = if (i % 2 == 0) -1f else 1f
+            tapered(b, xs[i] + side * 0.9f, ys[i], xs[i] + side * 3.0f, ys[i] - 2.0f, 1.4f, 0.05f, rind)
+            tapered(b, xs[i] + side * 0.9f, ys[i] - 0.1f, xs[i] + side * 2.7f, ys[i] - 1.9f, 0.85f, 0.05f, stalk)
+            if (i % 2 == 0) {
+                leaf(b, xs[i] - side * 1.0f, ys[i], xs[i] - side * 4.4f, ys[i] - 1.6f, 2.5f, fill = stalk, edge = rind, lit = lit)
             }
         }
-        b.rect(5, 0, 5, 2, Palette.LEAF_LIGHT)
+        // The torn end at the top, pale where the stalk was snapped.
+        b.discf(xs[nodes - 1], ys[nodes - 1], 0.85f, lit, 0.85f)
         return b
     }
+
+    /** One barb of a thorn, as start and end point, so the pair below reads as data. */
+    private data class Barb(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
 
     private fun heart(filled: Boolean): SpriteBrush {
         val b = SpriteBrush(11, 10)
@@ -745,50 +1567,170 @@ class ArtAtlas : Disposable {
     // ---------------------------------------------------------------------
 
     /**
-     * The sun: a hot core, a soft corona and twelve rays of alternating length. Drawn
-     * additively, so the rays over the sky read as light rather than as yellow sticks.
+     * One spike of the sun's burst: a wedge of light that leaves the disc wide, narrows towards
+     * its tip and dies out before reaching it.
+     *
+     * A ray is not a stick. The first version of this sprite used capsules - as thick at both
+     * ends, finished with a round cap, which is a drawn line rather than something the eye sees
+     * looking into a light. So both the width and the alpha are walked down the segment here, and
+     * in opposite directions: the width only ever loses part of itself, because a ray that comes
+     * to a point is still a needle, while the alpha does the whole fading - it grows in over the
+     * first third of the ray, which roots the spike inside the disc instead of hanging it a hair
+     * off the rim, and then falls off cubically, so the outer half of a long spike is only a hint.
+     */
+    private fun sunRay(
+        b: SpriteBrush,
+        cx: Float,
+        cy: Float,
+        angle: Float,
+        inner: Float,
+        outer: Float,
+        width: Float,
+        color: Color,
+        alpha: Float,
+    ) {
+        val ux = cos(angle)
+        val uy = sin(angle)
+        val len = outer - inner
+        val steps = max(6, (len * 6f).roundToInt())
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val reach = inner + len * t
+            val w = width * (1f - 0.7f * t)
+            val grow = if (t < 0.3f) t / 0.3f else 1f
+            val rest = 1f - t
+            b.discf(
+                cx + ux * reach, cy + uy * reach, max(0.14f, w * 0.5f), color,
+                alpha * grow * rest * rest * (0.45f + 0.55f * rest),
+            )
+        }
+    }
+
+    /**
+     * Deterministic 0..1 noise for the burst - the same formula [Palette.jitter] is built on, so
+     * the rays come out uneven without a random call that would bake a different sun on every
+     * launch.
+     */
+    private fun sunNoise(seed: Int): Float {
+        val wave = sin(seed * 12.9898f) * 43758.5453f
+        return wave - floor(wave)
+    }
+
+    /**
+     * The sun: a hot core, a bloom and sixteen irregular spikes.
+     *
+     * The sprite itself is painted with plain alpha; the additive part is the corona the
+     * renderers burn over it, and it is what makes the burst read as light rather than as a
+     * yellow shape pasted onto the sky.
      */
     private fun sun(): SpriteBrush {
         val b = SpriteBrush(44, 44)
         val c = 22f
-        for (ray in 0 until 12) {
-            val angle = ray * (Math.PI.toFloat() / 6f)
-            val long = ray % 2 == 0
-            val inner = 12f
-            val outer = if (long) 21f else 17f
-            b.capsule(
-                c + cos(angle) * inner, c + sin(angle) * inner,
-                c + cos(angle) * outer, c + sin(angle) * outer,
-                if (long) 1.5f else 1.1f, Palette.SUN_GLOW, 0.55f,
-            )
-        }
+
+        // Bloom first, under everything: the sky around a real sun is brightest a whole disc away
+        // from it, and without this the spikes would start out of nothing.
+        b.glowf(c, c, 21f, Palette.SUN_GLOW, power = 3f, alpha = 0.24f)
+
         b.glowf(c, c, 15f, Palette.SUN_GLOW, power = 2f, alpha = 0.9f)
-        b.discf(c, c, 10.2f, Palette.SUN)
-        b.discf(c, c, 8.4f, Palette.SUN_CORE)
-        // A small specular knot, upper left, so the disc is not a flat coin.
-        b.discf(c - 3f, c - 3.4f, 2.6f, Palette.WHITE, 0.55f)
+        b.discf(c, c, 9.6f, Palette.SUN)
+        b.discf(c, c, 7.2f, Palette.SUN_CORE, 0.9f)
+
+        // Eight main spikes and eight hairlines between them, every one of them turned, stretched
+        // and dimmed by its own noise. Twelve identical sticks was a clock face; a burst is never
+        // even, because the air it is seen through is not.
+        //
+        // They go on top of the disc and start inside it. Painted underneath, the rim of the disc
+        // cut the burst off along a perfect circle and the sun came out as a coin with needles
+        // stuck around it; rooted in the disc instead, the light of a ray and the light of the
+        // surface are the same light and there is no edge left to see.
+        for (ray in 0 until 16) {
+            val main = ray % 2 == 0
+            val turn = sunNoise(ray * 3 + 1)
+            val reach = sunNoise(ray * 3 + 2)
+            val body = sunNoise(ray * 3 + 3)
+            val angle = ray * (Math.PI.toFloat() / 8f) + (turn - 0.5f) * 0.16f
+            // The lengths are deliberately not close to each other. A burst seen through real air
+            // has one or two long spikes and a handful of stubs, and keeping the main rays inside a
+            // narrow band around the same reach was what still made this look like a drawn shape.
+            val outer = if (main) 15.2f + reach * 5.6f else 11.6f + reach * 3.4f
+            val width = if (main) 2.6f + body * 0.9f else 1.25f + body * 0.55f
+            val alpha = if (main) 0.5f + body * 0.26f else 0.24f + reach * 0.18f
+            // The scattering body of the spike, and then its core: three tenths as wide and whiter.
+            // The core is what gives a ray a direction instead of leaving it a smudge on the sky.
+            sunRay(b, c, c, angle, 7.6f, outer, width, Palette.SUN_GLOW, alpha)
+            sunRay(b, c, c, angle, 7.6f, outer - 1.6f, width * 0.3f, Palette.SUN, alpha * 1.35f)
+        }
+
+        // The middle still has to be the brightest thing on the sprite once the burst has been
+        // laid over it, or the sun reads as a ring with rays coming off it. Held well inside the
+        // limb, this is also what keeps the disc from blowing out: a real sun is white at the
+        // centre and warm at the edge, and a flat near-white quad is the way a coin is drawn.
+        b.glowf(c, c, 7f, Palette.SUN_CORE, power = 2f, alpha = 0.45f)
+        // And one soft knot high on the disc, where a lens would have thrown a reflection back.
+        b.ellipsef(c - 2.8f, c - 3.2f, 2.6f, 1.8f, -0.5f, Palette.WHITE, 0.28f)
         return b
     }
 
-    /** A cumulus: five puffs, each drawn twice - shade first, then the lit cap above it. */
+    /**
+     * A cumulus.
+     *
+     * Five discs of nearly the same size in a row is a caterpillar, not a cloud. A real cumulus
+     * has two features that game art usually loses: a floor that is flat - it is the altitude at
+     * which the vapour condenses, and it is the same altitude for the whole cloud - and a top
+     * that boils. So the lobes are placed so that every one of them ends on the same line
+     * (y = 14.5), which flattens the base without anything having to be cut, while their crowns
+     * sit at four different heights.
+     *
+     * The shade is painted first as the whole silhouette, then the body over it, lifted by 1.1.
+     * What survives of the shade is a band along the base and a crescent under each lobe, which
+     * is exactly where the sun cannot reach: the underside of a cloud is in shadow, its crown is
+     * in full sun, and between the two there is no flat white. That is also why the mass is
+     * [Palette.CLOUD_BODY] and not [Palette.CLOUD] - the two are the same colour to within a few
+     * percent, and a highlight painted white on white is a highlight nobody sees.
+     */
     private fun cloud(): SpriteBrush {
         val b = SpriteBrush(48, 18)
-        val puffs = arrayOf(
-            floatArrayOf(12f, 12f, 7f),
-            floatArrayOf(20f, 9f, 8.5f),
-            floatArrayOf(29f, 11f, 6.5f),
-            floatArrayOf(36f, 13f, 5f),
-            floatArrayOf(25f, 13f, 7f),
+        // cx, cy, r - every lobe bottom lands on 14.5.
+        val lobes = arrayOf(
+            floatArrayOf(4.5f, 12.9f, 1.6f),
+            floatArrayOf(9.0f, 11.4f, 3.1f),
+            floatArrayOf(15.0f, 9.6f, 4.9f),
+            floatArrayOf(20.0f, 11.0f, 3.5f),
+            floatArrayOf(25.5f, 8.3f, 6.2f),
+            floatArrayOf(31.0f, 10.6f, 3.9f),
+            floatArrayOf(36.0f, 9.8f, 4.7f),
+            floatArrayOf(41.0f, 11.8f, 2.7f),
+            floatArrayOf(44.5f, 13.1f, 1.4f),
         )
-        for (p in puffs) {
-            b.discf(p[0], p[1] + 1.2f, p[2], Palette.CLOUD_SHADE, 0.85f)
-        }
-        for (p in puffs) {
-            b.discf(p[0], p[1], p[2], Palette.CLOUD)
-        }
-        // Sunlit rim along the top of the main mass.
-        b.ellipsef(22f, 6.4f, 9.5f, 1.4f, Palette.WHITE, 0.7f)
-        b.ellipsef(12f, 9.4f, 4.6f, 1.1f, Palette.WHITE, 0.5f)
+
+        // A veil half a unit wider than the mass: the edge of a cloud is not a contour line, it
+        // is vapour thinning out, and without this the sprite still reads as a sticker.
+        for (p in lobes) b.glowf(p[0], p[1] - 0.3f, p[2] + 1.4f, Palette.CLOUD_BODY, power = 2f, alpha = 0.3f)
+        b.roundedBox(3.0f, 12.0f, 42.5f, 3.1f, 1.4f, Palette.CLOUD_BODY, 0.2f)
+
+        for (p in lobes) b.discf(p[0], p[1], p[2], Palette.CLOUD_SHADE, 0.95f)
+        b.roundedBox(3.5f, 12.6f, 41.5f, 1.9f, 0.9f, Palette.CLOUD_SHADE, 0.95f)
+        for (p in lobes) b.discf(p[0], p[1] - 1.1f, p[2], Palette.CLOUD_BODY)
+        b.roundedBox(3.5f, 11.5f, 41.5f, 1.9f, 0.9f, Palette.CLOUD_BODY)
+
+        // The hollows between the lobes hold shade - that is what turns one mass into several
+        // volumes - and the crowns catch the light. Both are glows, not discs: the inside of a
+        // cloud has no contour anywhere, and a hard circle is the shortest way back to the
+        // paper-cut look. Every one of them is kept inside the silhouette, so no shade leaks out
+        // under the flat base.
+        b.glowf(12.6f, 10.8f, 3.4f, Palette.CLOUD_SHADE, power = 2f, alpha = 0.4f)
+        b.glowf(22.8f, 7.8f, 3.6f, Palette.CLOUD_SHADE, power = 2f, alpha = 0.34f)
+        b.glowf(33.4f, 9.4f, 3.2f, Palette.CLOUD_SHADE, power = 2f, alpha = 0.38f)
+        b.glowf(39.6f, 11.6f, 2.6f, Palette.CLOUD_SHADE, power = 2f, alpha = 0.32f)
+        b.glowf(25.0f, 3.8f, 3.6f, Palette.WHITE, power = 2f, alpha = 0.5f)
+        b.glowf(14.8f, 5.6f, 2.8f, Palette.WHITE, power = 2f, alpha = 0.42f)
+        b.glowf(36.2f, 5.8f, 2.6f, Palette.WHITE, power = 2f, alpha = 0.36f)
+        b.glowf(9.2f, 8.4f, 2.0f, Palette.WHITE, power = 2f, alpha = 0.3f)
+
+        // And vapour coming off the base, so the cloud ends in a fade instead of a cut.
+        b.ellipsef(24.0f, 15.2f, 9.0f, 0.8f, Palette.CLOUD_BODY, 0.18f)
+        b.ellipsef(6.0f, 14.2f, 3.2f, 0.7f, Palette.CLOUD_BODY, 0.16f)
+        b.ellipsef(42.5f, 14.4f, 2.8f, 0.6f, Palette.CLOUD_BODY, 0.15f)
         return b
     }
 

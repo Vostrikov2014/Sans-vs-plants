@@ -18,10 +18,12 @@ import com.vostrikov.sansvsplants.core.EnemyKind
 import com.vostrikov.sansvsplants.core.BattleSim
 import com.vostrikov.sansvsplants.core.GameConfig
 import com.vostrikov.sansvsplants.core.Player
+import com.vostrikov.sansvsplants.core.Pickup
 import com.vostrikov.sansvsplants.core.SwingPhase
 import com.vostrikov.sansvsplants.core.ViewLayout
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -31,8 +33,9 @@ import kotlin.math.sin
  * transform is needed between simulation and presentation. The renderer owns the
  * [SpriteBatch], the camera, the screen shake / flash and the background.
  *
- * Draw order is layered deliberately: background, board, shadows, bodies,
- * straight-alpha effects, then every glow in a single additive pass.
+ * Draw order is layered deliberately: background, board, shadows, bodies, straight-alpha
+ * effects, then every glow in a single additive pass. The one exception is the sun's corona,
+ * which is added inside the background - see [drawSunCorona].
  */
 class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
 
@@ -61,6 +64,20 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
      */
     private class Prop(val nx: Float, val scale: Float, val phase: Float)
 
+    /**
+     * A plant's own motion clock. It has to outlive the frame: a lean that is driven by a spring and
+     * a chomp that holds for a fifth of a second are both things that happen over several frames, and
+     * rebuilding the clock every frame would leave every plant frozen in whatever its first frame
+     * looked like. [stamp] is the frame it was last drawn on, which is how a plant that left the
+     * board stops taking up a record.
+     */
+    private class PlantRecord(val motion: PlantMotion) {
+        var stamp = 0
+    }
+
+    private val plants = HashMap<Int, PlantRecord>()
+    private var plantStamp = 0
+
     private val clouds = ArrayList<Prop>(5)
     private val farTrees = ArrayList<Prop>(14)
     private val midTrees = ArrayList<Prop>(6)
@@ -70,7 +87,10 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     private val blooms = ArrayList<Prop>(11)
     private val stones = ArrayList<Prop>(5)
 
-    /** Where the sun ended up this frame, so the additive halo can be hung on it. */
+    /**
+     * Where the sun ended up this frame: the corona hangs on it, and it is the direction the
+     * shadow of every cloud falls away from.
+     */
     private var sunX = 0f
     private var sunY = 0f
     private var sunSize = 0f
@@ -169,7 +189,10 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         drawBackdrop(sim)
         drawBoard(sim)
         drawBullets(sim.bullets())
-        for (e in sim.enemies()) drawEnemy(e)
+        plantStamp++
+        for (e in sim.enemies()) drawEnemy(e, player)
+        plants.values.removeAll { it.stamp < plantStamp }
+        drawPickups(sim.pickups())
         for (b in sim.blasters()) drawBlasterBody(b)
         for (bone in sim.bones()) drawBone(bone)
         if (player.alive) drawPlayer(sim)
@@ -212,12 +235,15 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         b.draw(atlas.region(Art.SKY), 0f, 0f, viewWidth, ground)
 
         // --- sun -------------------------------------------------------------
-        sunSize = 104f * k
+        // The quad is measured against the sky it hangs in: at 104 units the sun took 43% of
+        // the frame height and out-lit everything on the board. The corona below is tied to
+        // this number, so shrinking the disc shrinks the halo with it.
+        sunSize = 72f * k
         sunX = viewWidth * 0.45f
-        sunY = 74f * k
+        sunY = 70f * k
         b.color = WHITE
         b.draw(atlas.region(Art.SUN), sunX - sunSize * 0.5f, sunY - sunSize * 0.5f, sunSize, sunSize)
-
+        drawSunCorona()
         drawClouds(b, k)
 
         // --- the far ridge ---------------------------------------------------
@@ -252,6 +278,11 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         tmp.a = 0.2f
         b.color = tmp
         b.draw(atlas.region(Art.PIXEL), 0f, ground - 26f * k, viewWidth, 26f * k)
+
+        // The shade the clouds cast comes before what grows in the meadow, so the grass, the
+        // bushes and the flowers stay lit on top of it instead of being darkened by a blob that
+        // floats in front of them.
+        drawCloudShadows(b, k, horizon, ground)
 
         // --- what grows in it --------------------------------------------------
         drawScatter(b, stones, atlas.region(Art.ROCK), horizon, ground, k, Palette.STONE, 1.15f, 0f)
@@ -290,18 +321,98 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         b.color = WHITE
     }
 
+    /**
+     * The sun's corona, burned additively into the sky - but here, in the middle of the
+     * backdrop, instead of in the glow pass at the end of the frame.
+     *
+     * Light has to be added, not alpha-blended, or it stops reading as light: a near-white blob
+     * painted over the blue sky only ever greys it, and the sun's own rays lost their contrast
+     * against it. Additive blending is also exactly what made a cloud drifting past the sun look
+     * like it was behind the sun: the halo burned through the cloud that was already covering the
+     * disc. So the glow keeps its blending and loses its place - it is added over the disc, whose
+     * rays it is meant to brighten, while the clouds, painted straight afterwards, cover it.
+     *
+     * That costs two batch flushes per frame, which is the price of changing the blend function
+     * in the middle of a run; the projection matrix set up by [beginFrame] survives them.
+     */
+    private fun drawSunCorona() {
+        batch.end()
+        batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
+        batch.begin()
+        drawCentered(
+            atlas.region(Art.GLOW_WHITE), sunX, sunY, sunSize * 2.2f, sunSize * 2.2f,
+            tmp.set(COLOR_SUN_HALO, 0.3f + 0.05f * sin(time * 0.8f)),
+        )
+        batch.end()
+        batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+        batch.begin()
+    }
+
     private fun drawClouds(b: SpriteBatch, k: Float) {
         val region = atlas.region(Art.CLOUD)
-        val drift = time * 0.0035f
+        val aspect = region.regionHeight.toFloat() / region.regionWidth.toFloat()
         for (c in clouds) {
-            val w = 112f * c.scale * k
-            val h = w * (region.regionHeight.toFloat() / region.regionWidth.toFloat())
-            // Wrapped so a cloud that leaves the right edge comes back on the left.
-            val wrapped = ((c.nx + drift) % 1.2f) * (viewWidth + w * 2f) - w
+            val w = cloudWidth(c, k)
+            // Five copies of one silhouette is a stamped pattern. A real sky has towers and flat
+            // wisps in it at the same time, so each cloud carries its own squash and its own
+            // density, both taken from the phase that already sets its altitude - fixed per
+            // cloud, so nothing re-shuffles between frames.
+            val h = w * aspect * (0.82f + 0.3f * abs(sin(c.phase * 1.7f)))
             tmp.set(Palette.WHITE)
-            tmp.a = 0.9f
+            tmp.a = 0.88f + 0.07f * abs(sin(c.phase * 2.3f))
             b.color = tmp
-            b.draw(region, wrapped, (14f + c.phase * 6.5f) * k, w, h)
+            b.draw(region, cloudX(c, w), (14f + c.phase * 6.5f) * k, w, h)
+        }
+        b.color = WHITE
+    }
+
+    /**
+     * How wide a cloud is drawn: the sprite supersampled to its own scale. Measured against the
+     * sky, 112 units put the biggest cloud across a third of the frame, which made the weather
+     * the subject of the picture; the plants it was supposed to sit behind stopped reading.
+     */
+    private fun cloudWidth(c: Prop, k: Float) = 92f * c.scale * k
+
+    /**
+     * Where a cloud sits this frame. Wrapped so a cloud that leaves the right edge comes back
+     * on the left. Shared with the shadow, which has to follow its own cloud across the screen.
+     */
+    private fun cloudX(c: Prop, w: Float): Float {
+        val drift = time * CLOUD_DRIFT
+        return ((c.nx + drift) % 1.2f) * (viewWidth + w * 2f) - w
+    }
+
+    /**
+     * The patch of shade a cloud drops on the meadow. Purely decorative, and deliberately small:
+     * it is squashed into a low ellipse, softened with the same baked glow the lights use, and
+     * thrown a little onto the far side of the cloud, because light coming from the sun drags a
+     * shadow away from it. What it is really for is the agreement between the two layers - the sky
+     * stops being a painted flat and starts casting something onto the ground.
+     */
+    private fun drawCloudShadows(b: SpriteBatch, k: Float, horizon: Float, ground: Float) {
+        val glow = atlas.region(Art.GLOW_WHITE)
+        val span = (ground - horizon).coerceAtLeast(1f)
+        for (c in clouds) {
+            val w = cloudWidth(c, k)
+            val left = cloudX(c, w)
+            // No cloud in the sky, no shade on the ground: a wrapped cloud is off screen, and its
+            // shadow would be the only trace of something the player cannot see.
+            if (left > viewWidth || left + w < 0f) continue
+            val center = left + w * 0.5f
+            // A small shove away from the sun, kept inside the field so a cloud at the very edge
+            // does not throw its shade across the whole meadow.
+            val x = (center + (center - sunX) * 0.2f).coerceIn(0f, viewWidth * ViewLayout.ARENA_RIGHT)
+            // Which part of the meadow it lands in follows the cloud itself, so five clouds make
+            // five shadows at five different depths rather than one stripe across the grass.
+            val y = horizon + span * (0.3f + 0.55f * (c.phase / 6.28f))
+            // The baked glow fades as (1 - d/r)², so only the inner half of the quad really shows:
+            // a quad the width of its own cloud leaves a patch about as wide as the cloud looks.
+            val sw = w
+            val sh = sw * 0.3f
+            tmp.set(COLOR_CLOUD_SHADOW)
+            tmp.a = 0.26f + (c.scale - 0.85f) * 0.2f
+            b.color = tmp
+            b.draw(glow, x - sw * 0.5f, y - sh * 0.5f, sw, sh)
         }
         b.color = WHITE
     }
@@ -662,10 +773,28 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     // Enemies
     // ---------------------------------------------------------------------
 
-    private fun drawEnemy(e: Enemy) {
+    private fun drawEnemy(e: Enemy, player: Player) {
         val b = batch
-        val region = atlas.region(regionFor(e))
-        val target = e.radius * 2.35f
+        val bud = e.kind == EnemyKind.BUD
+        val primed = bud && budIsPrimed(e, player)
+        val name = regionFor(e, primed)
+        val region = atlas.region(name)
+        val rig = PlantRigs.forKind(e.kind)
+        val record = plantRecord(e, rig)
+        record.stamp = plantStamp
+        // Which way the plant has to turn to throw something at him. Only the horizontal half of
+        // that matters for a sprite that is never mirrored, but it is normalised so a seedling five
+        // units away jabs as hard as one across the board.
+        val dx = player.x - e.x
+        val dy = player.y - e.y
+        val towardPlayerX = dx / hypot(dx, dy).coerceAtLeast(1f)
+        record.motion.update(e, time, towardPlayerX, primed)
+        val pose = record.motion.pose
+        // The size the body is drawn at. The bud gets a larger multiplier for the same result:
+        // its sprite now carries detail on a wider canvas (17 design units where it had 14), and
+        // it is the painted bulb, not the canvas, that has to keep covering the hitbox - a mine
+        // drawn smaller than the circle that hurts you reads as an unfair hit.
+        val target = e.radius * (if (bud) 2.85f else 2.35f)
         var scale = (target / region.regionWidth).coerceAtLeast(0.4f)
         var alpha = 1f
 
@@ -682,14 +811,6 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         }
         val width = region.regionWidth * scale
         val height = region.regionHeight * scale
-        // A slow, small tremble while the lunge is being wound up. Faster than this read
-        // as dropped frames rather than as a plant shaking itself.
-        val wobble = if (e.kind == EnemyKind.SNAPPER && e.telegraph > 0f) sin(time * 22f) * 1.3f else 0f
-        val rotation = when {
-            e.dying -> MathUtils.radiansToDegrees * e.spin
-            e.kind == EnemyKind.BUD -> MathUtils.radiansToDegrees * e.spin * 0.35f
-            else -> 0f
-        }
 
         if (!e.dying && e.spawnGrace <= 0f) {
             drawCentered(atlas.region(Art.SHADOW), e.x, e.y + e.radius * 1.5f, e.radius * 1.5f, e.radius * 0.55f, COLOR_SHADOW)
@@ -698,12 +819,15 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         tmp.set(if (e.hitFlash > 0f) COLOR_HIT_FLASH else enemyTint(e))
         tmp.a = alpha
         b.color = tmp
-        b.draw(
-            region,
-            e.x - width * 0.5f + wobble, e.y - height * 0.5f,
-            width * 0.5f, height * 0.5f,
-            width, height,
-            1f, 1f, rotation,
+        // The plant is drawn in its parts, from its own pose: it leans about the point it grows out
+        // of, breathes, bounces on the way it is travelling, and - for the two traps that have one -
+        // shuts a jaw. See [PlantMotion] for what each of them is reacting to.
+        val jawName = Art.jawOf(name)
+        rig.draw(
+            b, region,
+            if (jawName == null) null else atlas.region(jawName),
+            e.x - width * 0.5f, e.y - height * 0.5f,
+            width, height, pose,
         )
         b.color = WHITE
 
@@ -727,18 +851,37 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         if (!e.dying && e.spawnGrace <= 0f && (e.isBoss || e.hpFraction() < 0.999f)) drawEnemyHp(e, width)
     }
 
+    /**
+     * The motion clock of one plant, kept for as long as the plant is on the board. Simulation ids
+     * are handed out from a counter that never restarts, so a record is never mistaken for the one a
+     * plant that has already died left behind.
+     */
+    private fun plantRecord(e: Enemy, rig: PlantRig): PlantRecord =
+        plants.getOrPut(e.id) { PlantRecord(PlantMotion(e.kind, rig)) }
+
     private fun enemyTint(e: Enemy): Color = when {
         e.isBoss && e.phase >= 1 -> COLOR_BOSS_ENRAGED
         e.isBoss -> COLOR_BOSS
         else -> WHITE
     }
 
-    private fun regionFor(e: Enemy): String = when (e.kind) {
+    /**
+     * A bud counts as primed when its pop is already unavoidable or one breath away on the fuse.
+     * The AI opens at 22 units, so the sprite shows the seeds a little before that: the burst is
+     * then readable at a glance instead of having to be inferred from how long the mine has been
+     * on the board. Purely presentation - nothing here feeds back into the simulation.
+     */
+    private fun budIsPrimed(e: Enemy, player: Player): Boolean =
+        !e.dying && (hypot(player.x - e.x, player.y - e.y) < 30f || e.attackTimer < 0.5f)
+
+    private fun regionFor(e: Enemy, budPrimed: Boolean): String = when (e.kind) {
         EnemyKind.SPROUT -> Art.SPROUT
         EnemyKind.SNAPPER -> Art.SNAPPER
         EnemyKind.THISTER -> Art.THISTER
-        EnemyKind.BUD -> Art.BUD
+        EnemyKind.BUD -> if (budPrimed) Art.BUD_PRIMED else Art.BUD
         EnemyKind.FLOWER_KING -> if (e.phase >= 1) Art.FLOWER_ANGRY else Art.FLOWER
+        EnemyKind.MAW_KING -> if (e.phase >= 1) Art.MAW_ANGRY else Art.MAW
+        EnemyKind.THORN_KING -> if (e.phase >= 1) Art.THORN_ANGRY else Art.THORN
     }
 
     /** Flashing outline that warns the player one beat before an attack. */
@@ -811,6 +954,33 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         BulletKind.VINE -> Art.VINE
     }
 
+    /**
+     * The hearts a plant left behind. Drawn in front of the bodies, because they are the one
+     * thing on the board worth turning for, and the fade at the end of their life blinks so a
+     * heart that is about to go is never mistaken for a spare.
+     */
+    private fun drawPickups(pickups: List<Pickup>) {
+        val b = batch
+        val region = atlas.region(Art.HEART)
+        for (heart in pickups) {
+            val size = heart.radius * 2.3f
+            var alpha = 1f
+            if (heart.isFading()) alpha = 0.35f + 0.65f * ((sin(time * 16f) + 1f) * 0.5f)
+            // The heart that appears is briefly brighter than the one that has been waiting.
+            val born = (heart.life / 0.35f).coerceIn(0f, 1f)
+            tmp.set(Palette.RED)
+            tmp.a = alpha
+            b.color = tmp
+            b.draw(region, heart.x - size * 0.5f, heart.y - size * 0.5f, size * 0.5f, size * 0.5f, size, size * (0.85f + 0.15f * born), 1f, 1f, 0f)
+            // A pale outline keeps the red heart off a bright patch of meadow.
+            tmp.set(WHITE)
+            tmp.a = 0.28f * alpha
+            b.color = tmp
+            b.draw(atlas.region(Art.RING), heart.x - size * 0.75f, heart.y - size * 0.75f, size * 1.5f, size * 1.5f)
+        }
+        b.color = WHITE
+    }
+
     // ---------------------------------------------------------------------
     // Glows (additive pass)
     // ---------------------------------------------------------------------
@@ -818,13 +988,6 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
     private fun drawGlow(sim: BattleSim) {
         val b = batch
         val player = sim.player
-
-        // The sun's corona, hung on wherever the backdrop put it this frame. Drawn here
-        // rather than with the sky so it brightens whatever it overlaps, the way light does.
-        drawCentered(
-            atlas.region(Art.GLOW_WHITE), sunX, sunY, sunSize * 2.2f, sunSize * 2.2f,
-            tmp.set(COLOR_SUN_HALO, 0.3f + 0.05f * sin(time * 0.8f)),
-        )
 
         if (player.alive) {
             // A dash is the only thing that glows on the body itself: the i-frames have to
@@ -871,6 +1034,14 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
             if (e.isBoss) {
                 drawCentered(atlas.region(Art.GLOW_WHITE), e.x, e.y, e.radius * 4.4f, e.radius * 4.4f, if (e.phase >= 1) COLOR_BOSS_GLOW_ANGRY else COLOR_BOSS_GLOW)
             }
+            if (e.kind == EnemyKind.BUD && budIsPrimed(e, player)) {
+                // The lit core of the opened bud shines through the petals that are thrown back
+                // over it; the pulse runs faster than the sprite's own sway so the two read as
+                // light and not as one wobbling object.
+                val pulse = (sin(time * 21f + e.bobPhase) + 1f) * 0.5f
+                val size = e.radius * (4.6f + 1.1f * pulse)
+                drawCentered(atlas.region(Art.GLOW_WHITE), e.x, e.y, size, size, tmp.set(COLOR_BUD_CORE, 0.22f + 0.2f * pulse))
+            }
             if (e.hitFlash > 0f) {
                 drawCentered(atlas.region(Art.GLOW_WHITE), e.x, e.y, e.radius * 3f, e.radius * 3f, tmp.set(WHITE, e.hitFlash / 0.16f * 0.7f))
             }
@@ -880,6 +1051,14 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
             if (bullet.telegraph > 0f && !bullet.stationary) continue
             val glow = if (bullet.kind == BulletKind.SPIKE) Art.GLOW_BLUE else Art.GLOW_WHITE
             drawCentered(atlas.region(glow), bullet.x, bullet.y, bullet.radius * 3.4f, bullet.radius * 3.4f, COLOR_BULLET_GLOW)
+        }
+
+        for (heart in sim.pickups()) {
+            val breathe = 1f + sin(time * 4.5f + heart.bobPhase) * 0.12f
+            drawCentered(
+                atlas.region(Art.GLOW_WHITE), heart.x, heart.y,
+                heart.radius * 4.4f * breathe, heart.radius * 4.4f * breathe, COLOR_HEART_GLOW,
+            )
         }
         b.color = WHITE
     }
@@ -953,7 +1132,11 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         private val COLOR_BAND_WASH = Color(0.28f, 0.5f, 0.42f, 1f)
         private val COLOR_CONTROL_PANEL = Color(0.02f, 0.025f, 0.05f, 0.88f)
         private val COLOR_CONTROL_EDGE = Color(0.55f, 0.62f, 0.78f, 0.5f)
+        // Added to the sky in its own short additive run, so it can stay a warm orange.
         private val COLOR_SUN_HALO = Color(1f, 0.82f, 0.45f, 1f)
+        private val COLOR_CLOUD_SHADOW = Color(0.13f, 0.24f, 0.3f, 1f)
+        /** How fast a cloud drifts, in fractions of the wrap distance per second. */
+        private const val CLOUD_DRIFT = 0.0035f
         private val COLOR_SWING_EDGE = Color(1f, 1f, 1f, 1f)
         private val COLOR_DASH_GHOST = Color(0.8f, 0.92f, 1f, 1f)
         private val COLOR_SWING_GLOW = Color(0.9f, 0.94f, 1f, 1f)
@@ -982,6 +1165,8 @@ class BattleRenderer(private val atlas: ArtAtlas, private val font: PixelFont) {
         private val COLOR_VINE = Color(0.85f, 1f, 0.85f, 1f)
         private val COLOR_PETAL = Color(1f, 0.95f, 0.8f, 1f)
         private val COLOR_BULLET_GLOW = Color(0.85f, 0.9f, 1f, 0.18f)
+        private val COLOR_BUD_CORE = Color(1f, 0.55f, 0.2f, 1f)
+        private val COLOR_HEART_GLOW = Color(1f, 0.4f, 0.5f, 0.42f)
         private val COLOR_EYE = Color(0.55f, 0.9f, 1f, 1f)
         private val COLOR_EYE_GLOW = Color(0.2f, 0.6f, 1f, 0.5f)
         private val COLOR_MODE_RING = Color(0.5f, 0.85f, 1f, 1f)

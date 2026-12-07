@@ -5,6 +5,7 @@ import com.badlogic.gdx.graphics.Pixmap
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -107,28 +108,57 @@ class SpriteBrush(val width: Int, val height: Int) {
      * implicit function, which is exact for a circle and sub-texel accurate for any
      * eccentricity used in this art set.
      */
-    fun ellipsef(cx: Float, cy: Float, radiusX: Float, radiusY: Float, color: Color, alpha: Float = 1f) {
+    fun ellipsef(cx: Float, cy: Float, radiusX: Float, radiusY: Float, color: Color, alpha: Float = 1f) =
+        ellipsef(cx, cy, radiusX, radiusY, 0f, color, alpha)
+
+    /**
+     * Ellipse whose major axis is turned by [angle] radians, in the same y-down space the
+     * shapes are authored in.
+     *
+     * Leaves, petals and blades of grass are all this one shape. Without the turn every organic
+     * form had to stand upright or lie flat, and a lean had to be faked out of stacked triangles,
+     * which is the shortest route back to the paper-cut look this art set is trying to leave
+     * behind. The signed distance is measured in the frame of the ellipse, so the feather stays
+     * exactly one texel at any angle.
+     */
+    fun ellipsef(
+        cx: Float,
+        cy: Float,
+        radiusX: Float,
+        radiusY: Float,
+        angle: Float,
+        color: Color,
+        alpha: Float = 1f,
+    ) {
         if (radiusX <= 0f || radiusY <= 0f) return
         val a = color.a * alpha
         if (a <= ALPHA_CUTOFF) return
         val feather = 1.5f * UNIT
-        val tx0 = floor((cx - radiusX - half) * SCALE).toInt()
-        val tx1 = ceil((cx + radiusX + half) * SCALE).toInt() - 1
-        val ty0 = floor((cy - radiusY - half) * SCALE).toInt()
-        val ty1 = ceil((cy + radiusY + half) * SCALE).toInt() - 1
+        // The widest the turned ellipse can reach is its larger semi-axis, whichever way it points.
+        val reach = max(radiusX, radiusY) + half + feather
+        val tx0 = floor((cx - reach) * SCALE).toInt()
+        val tx1 = ceil((cx + reach) * SCALE).toInt() - 1
+        val ty0 = floor((cy - reach) * SCALE).toInt()
+        val ty1 = ceil((cy + reach) * SCALE).toInt() - 1
+        val cosA = cos(angle)
+        val sinA = sin(angle)
+        val limit = feather / min(radiusX, radiusY)
         for (ty in ty0..ty1) {
             val dy = (ty + 0.5f) * UNIT - cy
-            if (abs(dy) > radiusY + feather) continue
             for (tx in tx0..tx1) {
                 val dx = (tx + 0.5f) * UNIT - cx
-                if (abs(dx) > radiusX + feather) continue
-                val nx = dx / radiusX
-                val ny = dy / radiusY
+                // Into the frame of the ellipse, out of it again for the gradient.
+                val lx = dx * cosA + dy * sinA
+                val ly = -dx * sinA + dy * cosA
+                val nx = lx / radiusX
+                val ny = ly / radiusY
                 val q = sqrt(nx * nx + ny * ny)
-                if (q > 1f + feather / min(radiusX, radiusY)) continue
-                val gx = dx / (radiusX * radiusX)
-                val gy = dy / (radiusY * radiusY)
-                val gradient = sqrt(gx * gx + gy * gy)
+                if (q > 1f + limit) continue
+                val gx = lx / (radiusX * radiusX)
+                val gy = ly / (radiusY * radiusY)
+                val wx = gx * cosA - gy * sinA
+                val wy = gx * sinA + gy * cosA
+                val gradient = sqrt(wx * wx + wy * wy)
                 val distance = if (gradient > 1e-5f) (1f - q) / gradient else (1f - q) * min(radiusX, radiusY)
                 blend(tx, ty, color.r, color.g, color.b, a * (distance * SCALE + 0.5f).coerceIn(0f, 1f))
             }
@@ -448,6 +478,8 @@ object Palette {
     val SUN_CORE = Color(1f, 1f, 0.94f, 1f)
     val SUN_GLOW = Color(1f, 0.86f, 0.52f, 1f)
     val CLOUD = Color(1f, 1f, 1f, 1f)
+    /** The mass of a cumulus, a hair cooler than its sunlit crest: white on white shows nothing. */
+    val CLOUD_BODY = Color(0.94f, 0.97f, 1f, 1f)
     val CLOUD_SHADE = Color(0.78f, 0.86f, 0.96f, 1f)
     val HILL = Color(0.36f, 0.62f, 0.44f, 1f)
     val HILL_FAR = Color(0.55f, 0.74f, 0.80f, 1f)

@@ -7,6 +7,8 @@ import com.vostrikov.sansvsplants.render.Art
 import com.vostrikov.sansvsplants.render.Backdrop
 import com.vostrikov.sansvsplants.render.Palette
 import com.vostrikov.sansvsplants.render.PixelFont
+import com.vostrikov.sansvsplants.render.PlantPose
+import com.vostrikov.sansvsplants.render.PlantRigs
 import com.vostrikov.sansvsplants.ui.Loc
 import com.vostrikov.sansvsplants.ui.UiRect
 
@@ -25,6 +27,9 @@ class HowToScreen(game: SansGame) : BaseScreen(game) {
 
     private class Row(val art: String, val tint: Color, val text: String)
 
+    /** The still a legend icon is drawn in: nothing moved, nothing squashed, no jaw turned. */
+    private val restPose = PlantPose()
+
     private val rows = listOf(
         Row(Art.SANS_IDLE, COLOR_TEXT, Loc.RULE_MOVE),
         Row(Art.SANS_JUMP, COLOR_TEXT, Loc.RULE_JUMP),
@@ -36,7 +41,7 @@ class HowToScreen(game: SansGame) : BaseScreen(game) {
         Row(Art.SKULL, Palette.CYAN, Loc.RULE_STATIONARY),
         Row(Art.SKULL_FIRE, Palette.CYAN, Loc.RULE_SKULL),
         Row(Art.GLOW_BLUE, Palette.CYAN, Loc.RULE_BEAM),
-        Row(Art.HEART, Palette.RED, Loc.RULE_ONE_SOUL),
+        Row(Art.HEART, Palette.RED, Loc.RULE_HEARTS),
         Row(Art.HEART_EMPTY, COLOR_TEXT, Loc.RULE_LAST_BREATH),
         Row(Art.SNAPPER, Palette.LEAF_LIGHT, Loc.RULE_SPAWN),
         Row(Art.FLOWER_ANGRY, Palette.PETAL, Loc.RULE_WAVES),
@@ -96,13 +101,27 @@ class HowToScreen(game: SansGame) : BaseScreen(game) {
             val width = region.regionWidth * scale
             val drawnHeight = region.regionHeight * scale
             batch.color = row.tint
-            batch.draw(
-                region,
-                originX + (iconWidth - width) * 0.5f,
-                y + (iconHeight - drawnHeight) * 0.5f,
-                width,
-                drawnHeight,
-            )
+            // A plant whose sprite is baked in parts has to be drawn in parts here too, or the icon
+            // loses its upper lobe. The legend is a still, so it is shown in the pose the two canvases
+            // were drawn in, which is the same silhouette the flat stamp always gave.
+            val rig = PlantRigs.forRegion(row.art)
+            val jawName = rig?.let { Art.jawOf(row.art) }
+            if (rig == null || jawName == null) {
+                batch.draw(
+                    region,
+                    originX + (iconWidth - width) * 0.5f,
+                    y + (iconHeight - drawnHeight) * 0.5f,
+                    width,
+                    drawnHeight,
+                )
+            } else {
+                rig.draw(
+                    batch, region, atlas.region(jawName),
+                    originX + (iconWidth - width) * 0.5f,
+                    y + (iconHeight - drawnHeight) * 0.5f,
+                    width, drawnHeight, restPose,
+                )
+            }
 
             val lines = wrap(font, row.text, maxWidth, textPixel)
             val textColor = if (column == 0) COLOR_TEXT else COLOR_TEXT_SOFT

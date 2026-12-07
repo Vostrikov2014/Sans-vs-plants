@@ -11,13 +11,25 @@ import kotlin.math.hypot
  * viewport (see [ViewLayout]), time is in seconds.
  */
 data class GameConfig(
-    // --- Player: Sans has a single hit point, i.e. two hits end the run ------
+    // --- Player: a bank of hearts, and the last one is the last breath -------
     val playerSpeed: Float = 132f,
     val playerRadius: Float = 5.5f,
-    val hitsUntilDeath: Int = 2,
-    val firstHitInvulnerability: Float = 2.1f,
-    val firstHitSpeedBonus: Float = 1.18f,
-    val firstHitDamageBonus: Float = 1.35f,
+
+    /**
+     * Hearts Sans walks into the first wave with. It is a starting amount, not a ceiling: every
+     * heart picked up off the grass joins the bank and stays there for the rest of the run, so
+     * how many hits he survives is how many hearts he collected - see [heartChanceOf] for where
+     * they come from and `BattleSim.heartsPicked` for what was banked in this run. The number is
+     * also how many pips the HUD draws: above it the bank is a number rather than a row.
+     */
+    val startingHearts: Int = 3,
+
+    /** Grace after every hit: enough to step out of a crowd, not to ignore the fight. */
+    val hitInvulnerability: Float = 2.1f,
+
+    /** What standing on the final heart gives: speed and damage, so falling behind hurts. */
+    val lastBreathSpeedBonus: Float = 1.18f,
+    val lastBreathDamageBonus: Float = 1.35f,
 
     // --- Feet on the grass: walking, jumping, dodging -------------------------
     /**
@@ -57,8 +69,8 @@ data class GameConfig(
     /** How long the dodge makes him untouchable: a little past the burst itself. */
     val dashInvulnerability: Float = 0.2f,
 
-    /** A hit tops the gauge up as a bonus; it is not the way into the blue form. */
-    val firstHitRefillAttention: Boolean = true,
+    /** Standing on the last heart tops the gauge up as a bonus; it is not the way in. */
+    val lastBreathRefillAttention: Boolean = true,
 
     // --- Attention points: the fuel of the second (blue) form ---------------
     val maxAttention: Float = 100f,
@@ -142,6 +154,41 @@ data class GameConfig(
     val blasterMaxActive: Int = 2,
     val blasterClearsBullets: Boolean = true,
 
+    // --- Hearts: what a dead plant can leave behind -------------------------
+    /**
+     * The chance a plant of each kind leaves a heart. Cannon fodder almost never does, the
+     * armoured ones often: the drop pays for the plant that was hardest to clear. A test may
+     * copy the map to make the rule deterministic.
+     */
+    val heartChances: Map<EnemyKind, Float> = mapOf(
+        EnemyKind.SPROUT to 0.14f,
+        EnemyKind.SNAPPER to 0.24f,
+        EnemyKind.THISTER to 0.5f,
+        EnemyKind.BUD to 0.1f,
+        EnemyKind.FLOWER_KING to 0f,
+        EnemyKind.MAW_KING to 0f,
+        EnemyKind.THORN_KING to 0f,
+    ),
+
+    /** How long a heart stays on the board before it fades: long enough to walk back for it. */
+    val heartLifetime: Float = 9f,
+
+    /**
+     * How far above the grass a dropped heart comes to rest. Ten units is the height of the soul
+     * on Sans' body, so the heart lands at the level he walks at and is taken by walking into it
+     * rather than by jumping for it - the plant's row is not the player's row.
+     */
+    val heartRestHeight: Float = 10f,
+
+    /**
+     * The pull that takes it down. Softer than [gravity]: a heart drifts down out of the plant
+     * that shed it, it does not slam into the soil.
+     */
+    val heartFallAcceleration: Float = 340f,
+
+    /** A dying wave must not litter the board, so only this many hearts may lie there. */
+    val maxHeartsOnBoard: Int = 2,
+
     // --- Feel -----------------------------------------------------------------
     val hitStopDuration: Float = 0.045f,
     val bulletHitGrace: Float = 0.12f,
@@ -156,6 +203,12 @@ data class GameConfig(
     companion object {
         val Default = GameConfig()
     }
+
+    /**
+     * The drop chance of one kind. The kings are exempt - killing one ends the run, so a heart
+     * there would never be picked up; their heart comes with the angry second phase instead.
+     */
+    fun heartChanceOf(kind: EnemyKind): Float = heartChances[kind] ?: 0f
 }
 
 /**
@@ -176,19 +229,28 @@ object ViewLayout {
 
     /** Left and right edges of the band the plants stand in. */
     const val ENEMY_BAND_LEFT = 0.44f
-    const val ENEMY_BAND_RIGHT = 0.685f
+    const val ENEMY_BAND_RIGHT = 0.72f
 
     /** The grass surface feet rest on, as a fraction of the view height. */
     const val GROUND = 0.90f
 
     /** The jump-reachable air band: [left, top, right, bottom] fractions. */
-    const val ARENA_LEFT = 0.03f
+    const val ARENA_LEFT = 0.02f
     const val ARENA_TOP = 0.42f
-    const val ARENA_RIGHT = 0.70f
+    const val ARENA_RIGHT = 0.728f
     const val ARENA_BOTTOM = GROUND
 
-    /** Left edge of the control column: everything right of the board. */
-    const val CONTROLS_LEFT = 0.71f
+    /**
+     * Left edge of the control column: everything right of the board.
+     *
+     * The column and the board are two halves of one decision, so the two numbers are kept
+     * together on purpose: the board may reach [ARENA_RIGHT], and the *hit* zone of a plate -
+     * the plate plus the finger margin [com.vostrikov.sansvsplants.ui.TouchControls] adds to it
+     * - must stay clear of that edge, or a swipe near the right side of the meadow would press a
+     * button instead of placing the stick. The gap is about six logical units on every screen the
+     * game is played on, and `ControlLayoutTest` is what holds it there.
+     */
+    const val CONTROLS_LEFT = 0.750f
 
     /** Sans starts on the left third so the first swing has to be walked into. */
     const val PLAYER_START_X = 0.14f

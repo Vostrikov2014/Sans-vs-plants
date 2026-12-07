@@ -96,6 +96,7 @@ class MusicLibraryTest {
         // the whole of the difference the player is supposed to feel on the hit.
         val others = listOf(
             "the fight" to MusicLibrary.MEGALOVANIA,
+            "the finale" to MusicLibrary.FINALE,
             "the menu" to MusicLibrary.TITLE,
             "defeat" to MusicLibrary.GAME_OVER,
             "victory" to MusicLibrary.VICTORY,
@@ -127,8 +128,8 @@ class MusicLibraryTest {
     @DisplayName("every cue parses into something that can actually be played")
     fun tracksArePlayable() {
         val tracks = listOf(
-            MusicLibrary.TITLE, MusicLibrary.MEGALOVANIA, MusicLibrary.LAST_BREATH,
-            MusicLibrary.GAME_OVER, MusicLibrary.VICTORY,
+            MusicLibrary.TITLE, MusicLibrary.MEGALOVANIA, MusicLibrary.FINALE,
+            MusicLibrary.LAST_BREATH, MusicLibrary.GAME_OVER, MusicLibrary.VICTORY,
         )
         for (track in tracks) {
             val parsed = track.parse()
@@ -142,5 +143,58 @@ class MusicLibraryTest {
                 }
             }
         }
+    }
+
+    @Test
+    @DisplayName("the finale turns on a descent by thirds that ends on a dominant")
+    fun finaleProgression() {
+        val finale = MusicLibrary.FINALE.parse()
+        // The melody of the first bar is the D minor triad run up and a sigh back down.
+        val lead = finale.parts.first().events
+        for ((step, midi) in listOf(0 to 74, 2 to 69, 4 to 74, 6 to 77, 8 to 81, 12 to 79, 14 to 77)) {
+            assertNote(lead.at(step), midi, "the finale's first bar at step $step")
+        }
+        // The fourth bar of every four is the dominant, and its third is raised: the C sharp
+        // is what pulls the loop back to the D minor the melody opens on.
+        assertNote(lead.at(56), 85, "the raised third of the dominant")
+        assertNote(lead.at(64), 86, "the answer starts an octave above the statement")
+        // The bass hammers the same roots an octave apart, which is what makes the cue chase.
+        val bass = finale.parts[2].events
+        listOf(38, 34, 31, 33).forEachIndexed { bar, midi ->
+            assertNote(bass.at(bar * 16), midi, "bass root of finale bar ${bar + 1}")
+            assertNote(bass.at(bar * 16 + 2), midi + 12, "the same root an octave above")
+            assertEquals(8, bass.count { it.step in bar * 16 until bar * 16 + 16 }, "eight hammered eighths")
+        }
+    }
+
+    @Test
+    @DisplayName("the finale is not the fight retuned")
+    fun finaleIsItsOwnCue() {
+        val finale = MusicLibrary.FINALE
+        val battle = MusicLibrary.MEGALOVANIA
+        assertEquals(128, finale.parse().steps, "eight bars of sixteenths at 150 bpm")
+        assertEquals(0.1f, finale.parse().stepSeconds, 0.0001f)
+        assertEquals(12.8f, finale.parse().steps * finale.parse().stepSeconds, 0.01f, "seconds before it restarts")
+        assertTrue(finale.bpm > battle.bpm, "the finale is faster than the fight, not just louder")
+        assertTrue(finale.level > battle.level, "a king is the hardest thing in the run")
+        assertTrue(
+            finale.parts.map { it.pattern } != battle.parts.map { it.pattern },
+            "the finale is the fight with a different cover",
+        )
+    }
+
+    @Test
+    @DisplayName("the two phrases of the finale are scored differently")
+    fun finalePhrasesDiffer() {
+        val finale = MusicLibrary.FINALE.parse()
+        // The reed answers the melody only while it is low, and the bells only colour it once
+        // it has jumped the octave: two voices chasing each other over the same eight bars is
+        // not a duel, it is a traffic jam.
+        val reed = finale.parts[1].events
+        assertTrue(reed.any { it.step < 64 }, "the reed leaves the statement alone")
+        assertTrue(reed.none { it.step >= 64 }, "the reed crowds the octave climax")
+        val bell = finale.parts[5].events
+        assertTrue(bell.isNotEmpty(), "the climax has no bells under it")
+        assertTrue(bell.none { it.step < 64 }, "the bells start before the climax")
     }
 }

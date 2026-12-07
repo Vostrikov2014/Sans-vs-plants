@@ -1,6 +1,8 @@
 package com.vostrikov.sansvsplants.ui
 
+import com.vostrikov.sansvsplants.core.EnemyKind
 import com.vostrikov.sansvsplants.render.PixelFont
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
@@ -44,6 +46,23 @@ class LocalizationTest {
         for (text in Loc.ALL) {
             val latin = text.firstOrNull { it in 'A'..'Z' || it in 'a'..'z' }
             assertFalse(latin != null, "\"$text\" still contains '$latin'")
+        }
+    }
+
+    @Test
+    @DisplayName("the three kings are called by three different names")
+    fun kingNamesAreDistinctAndDrawable() {
+        val kings = EnemyKind.entries.filter { it.isBoss }
+        assertEquals(3, kings.size, "the fight is built around three kings")
+        val names = kings.map { Loc.kingName(it) }
+        assertEquals(names.size, names.distinct().size, "two kings share a label: $names")
+        // The victory toast is composed at runtime from a name and a suffix, so nothing above
+        // has ever checked this exact string against the font.
+        for (kind in kings) {
+            val toast = Loc.kingFalls(kind)
+            for (char in toast) {
+                assertTrue(PixelFont.isSupported(char), "no glyph for '$char' in \"$toast\"")
+            }
         }
     }
 

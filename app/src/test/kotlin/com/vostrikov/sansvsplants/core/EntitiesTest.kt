@@ -141,11 +141,11 @@ class EntitiesTest {
     }
 
     @Test
-    @DisplayName("only the flower king is the boss")
+    @DisplayName("the three kings are the bosses, and nothing else is")
     fun bossFlag() {
-        assertTrue(Enemy(1, EnemyKind.FLOWER_KING).isBoss)
-        EnemyKind.entries.forEach {
-            if (it != EnemyKind.FLOWER_KING) assertFalse(Enemy(2, it).isBoss)
+        val kings = setOf(EnemyKind.FLOWER_KING, EnemyKind.MAW_KING, EnemyKind.THORN_KING)
+        EnemyKind.entries.forEach { kind ->
+            assertEquals(kind in kings, Enemy(1, kind).isBoss, "$kind should not be a king")
         }
     }
 

@@ -13,7 +13,8 @@ enum class SimEvent {
     BONE_SWUNG, BONE_THROWN, BONE_CAUGHT, BONE_BACK_IN_HAND, SWING_CHAIN_BROKEN,
     BLASTER_SUMMONED, BLASTER_CHARGED, BLASTER_FIRED,
     ENEMY_HIT, ENEMY_KILLED, ENEMY_STUNNED, ENEMY_SPAWNED, ATTACK_TELEGRAPH,
-    BULLET_SPAWNED, BULLET_DESTROYED,
+    BULLET_SPAWNED, BULLET_DESTROYED, BULLET_VANISHED,
+    HEART_DROPPED, HEART_PICKED, HEART_LANDED,
     PLAYER_HIT, PLAYER_DIED, LAST_BREATH, MODE_ENTERED, MODE_EXITED,
     PLAYER_JUMPED, PLAYER_LANDED, PLAYER_DODGED,
     WAVE_STARTED, WAVE_CLEARED, BOSS_PHASE_TWO, RUN_WON,
@@ -24,7 +25,20 @@ enum class SimEvent {
  * @param x,y    world position of the happening (0 when irrelevant)
  * @param amount damage / score / any numeric payload
  */
-data class BattleEvent(val type: SimEvent, val x: Float, val y: Float, val amount: Float)
+data class BattleEvent(
+    val type: SimEvent,
+    val x: Float,
+    val y: Float,
+    val amount: Float,
+    /**
+     * A second, unrelated number for the few events that need one: [SimEvent.ENEMY_KILLED] and
+     * [SimEvent.RUN_WON] report the [EnemyKind] as an ordinal here, so the score that floats off
+     * the board is the one the kill actually paid out and the victory toast names the king who
+     * fell - instead of both being guessed from hit points, which the three kings scale past
+     * each other on from wave to wave.
+     */
+    val extra: Float = 0f,
+)
 
 /**
  * Player intent for one frame. The touch layer fills it, the sim consumes it.
@@ -87,8 +101,20 @@ class BattleSim(
     private val blasters = ArrayList<Blaster>(4)
     private val enemies = ArrayList<Enemy>(12)
     private val bullets = ArrayList<Bullet>(64)
+    private val pickups = ArrayList<Pickup>(4)
     private val events = ArrayList<BattleEvent>(16)
     private val pendingSpawns = ArrayList<WaveDirector.EnemySpec>(8)
+
+    /**
+     * Plants requested while [enemies] is being walked. Appending to a list with a live iterator
+     * throws ConcurrentModificationException, and a plant asked for by an update of another plant
+     * is exactly that: it is how the third wave used to kill the render thread, back when the
+     * flower king called buds in from inside his own cast. The king fights alone now, so nothing
+     * should reach this queue, but a reinforcement added again joins the board after the walk
+     * instead of taking the game down with it - one frame later at the newest.
+     */
+    private val deferredEnemies = ArrayList<Enemy>(4)
+    private var walkingEnemies = false
 
     val input = BattleInput()
 
@@ -110,6 +136,13 @@ class BattleSim(
     var hitStop: Float = 0f; private set
     var damageDealt: Float = 0f; private set
 
+    /**
+     * How many hearts this run has walked into. Nothing is ever refused, so this is also how many
+     * lives the bank holds beyond the [GameConfig.startingHearts] it began with - the row the
+     * results screen shows, and the number that makes "how many did I pick up" readable at all.
+     */
+    var heartsPicked: Int = 0; private set
+
     /** Incremented so pooled entity ids stay unique for hit tracking. */
     private var nextId: Int = 1
     private var bossPhaseTwo: Boolean = false
@@ -126,6 +159,7 @@ class BattleSim(
     fun blasters(): List<Blaster> = blasters
     fun enemies(): List<Enemy> = enemies
     fun bullets(): List<Bullet> = bullets
+    fun pickups(): List<Pickup> = pickups
 
     /** Drains the events produced since the last call. */
     fun drainEvents(): List<BattleEvent> {
@@ -188,7 +222,7 @@ class BattleSim(
             RunState.FIGHTING -> stepFighting(dt)
             RunState.BREAK -> {
                 breakTimer -= dt
-                updateEffectsOnly(dt)
+                stepBreak(dt)
                 if (breakTimer <= 0f) startNextWave()
             }
             RunState.WON, RunState.LOST -> updateEffectsOnly(dt)
@@ -213,7 +247,24 @@ class BattleSim(
         updateEnemies(dt)
         updateBullets(dt)
         resolvePlayerDamage()
+        // After the damage: a heart walked into in the same frame it got hit still has to
+        // wait, because a dead Sans cannot pick anything up.
+        updatePickups(dt)
         checkWaveCleared()
+    }
+
+    /**
+     * The break between the waves is not a time-out. The board is already swept, so Sans keeps
+     * full control of his feet - walking, jumping, the dodge and the bone - and every cooldown
+     * runs down while the next wave is being planned. Nothing can hurt him here: there is
+     * nothing left shooting, and [resolvePlayerDamage] is not part of this step.
+     */
+    private fun stepBreak(dt: Float) {
+        updatePlayer(dt)
+        updateBones(dt)
+        updateBlasters(dt)
+        updatePickups(dt)
+        for (e in enemies) if (e.dying) e.deathTimer -= dt
     }
 
     /** Everything that must keep animating even when the fight is over. */
@@ -752,7 +803,7 @@ class BattleSim(
                 if (along < 0f || along > cfg.blasterBeamLength) continue
                 val perpendicular = abs(relX * dy - relY * dx)
                 if (perpendicular > halfWidth + bullet.radius) continue
-                events.add(BattleEvent(SimEvent.BULLET_DESTROYED, bullet.x, bullet.y, 0f))
+                events.add(BattleEvent(SimEvent.BULLET_DESTROYED, bullet.x, bullet.y, bullet.kind.ordinal.toFloat()))
                 bulletIterator.remove()
                 score += 15L
             }
@@ -764,38 +815,52 @@ class BattleSim(
     // ---------------------------------------------------------------------
 
     private fun updateEnemies(dt: Float) {
-        val iterator = enemies.iterator()
-        while (iterator.hasNext()) {
-            val e = iterator.next()
-            e.hitFlash = (e.hitFlash - dt).coerceAtLeast(0f)
-            // Credit the kill the moment the plant dies. The death animation keeps it
-            // in the list for a few frames and the dying branch below skips the rest of
-            // the update, so checking after the AI would never run and the kill, its
-            // score and its combo step would be lost.
-            if (!e.alive && !e.killCounted) {
-                e.killCounted = true
-                onKilled(e)
+        walkingEnemies = true
+        try {
+            val iterator = enemies.iterator()
+            while (iterator.hasNext()) {
+                val e = iterator.next()
+                e.hitFlash = (e.hitFlash - dt).coerceAtLeast(0f)
+                // Credit the kill the moment the plant dies. The death animation keeps it
+                // in the list for a few frames and the dying branch below skips the rest of
+                // the update, so checking after the AI would never run and the kill, its
+                // score and its combo step would be lost.
+                if (!e.alive && !e.killCounted) {
+                    e.killCounted = true
+                    onKilled(e)
+                }
+                if (e.dying) {
+                    e.deathTimer -= dt
+                    e.spin += dt * 6f
+                    if (e.deathTimer <= 0f) iterator.remove()
+                    continue
+                }
+                if (e.spawnGrace > 0f) {
+                    e.spawnGrace -= dt
+                    continue
+                }
+                if (e.stunTimer > 0f) {
+                    e.stunTimer -= dt
+                    e.vx = approach(e.vx, 0f, 120f * dt)
+                    e.vy = approach(e.vy, 0f, 120f * dt)
+                    e.x += e.vx * dt
+                    e.y += e.vy * dt
+                    continue
+                }
+                EnemyAi.update(this, e, dt)
             }
-            if (e.dying) {
-                e.deathTimer -= dt
-                e.spin += dt * 6f
-                if (e.deathTimer <= 0f) iterator.remove()
-                continue
-            }
-            if (e.spawnGrace > 0f) {
-                e.spawnGrace -= dt
-                continue
-            }
-            if (e.stunTimer > 0f) {
-                e.stunTimer -= dt
-                e.vx = approach(e.vx, 0f, 120f * dt)
-                e.vy = approach(e.vy, 0f, 120f * dt)
-                e.x += e.vx * dt
-                e.y += e.vy * dt
-                continue
-            }
-            EnemyAi.update(this, e, dt)
+        } finally {
+            // Nothing may be left stranded here: a plant that never reached the board would
+            // also never be counted by the wave-clear check.
+            walkingEnemies = false
+            releaseDeferredEnemies()
         }
+    }
+
+    private fun releaseDeferredEnemies() {
+        if (deferredEnemies.isEmpty()) return
+        for (e in deferredEnemies) commitEnemy(e)
+        deferredEnemies.clear()
     }
 
     /** Called by [EnemyAi] when a plant finishes casting. */
@@ -828,7 +893,20 @@ class BattleSim(
         return b
     }
 
+    /**
+     * Puts a plant on the board, or queues it when the board is being walked - see
+     * [deferredEnemies].
+     */
     internal fun addEnemyToField(spec: WaveDirector.EnemySpec) {
+        val e = buildEnemy(spec)
+        if (walkingEnemies) {
+            deferredEnemies.add(e)
+            return
+        }
+        commitEnemy(e)
+    }
+
+    private fun buildEnemy(spec: WaveDirector.EnemySpec): Enemy {
         val e = Enemy(nextId++, spec.kind)
         e.maxHp = spec.hp
         e.hp = spec.hp
@@ -844,33 +922,16 @@ class BattleSim(
         e.y = e.anchorY
         e.spawnGrace = cfg.enemySpawnGrace
         e.contactDamage = spec.contactDamage
-        e.attackTimer = if (spec.kind == EnemyKind.FLOWER_KING) 1.1f else cfg.randomOpeningDelay()
+        e.attackTimer = if (spec.kind.isBoss) 1.1f else cfg.randomOpeningDelay()
         e.bobPhase = rng.nextFloat() * 6.2832f
         e.phase = spec.phase
-        enemies.add(e)
-        events.add(BattleEvent(SimEvent.ENEMY_SPAWNED, e.x, e.y, spec.hp))
+        return e
     }
 
-    /** Boss reinforcement (summoned buds) that shows up mid-fight. */
-    internal fun spawnReinforcement(
-        kind: EnemyKind,
-        xFraction: Float,
-        yFraction: Float,
-        delay: Float,
-    ) {
-        val (baseHp, radius, contact) = WaveDirector.statsOf(kind)
-        val scale = 1f + (wave - 1) * 0.34f
-        val spec = WaveDirector.EnemySpec(
-            kind = kind,
-            xFraction = xFraction,
-            yFraction = yFraction,
-            hp = baseHp * scale,
-            radius = radius,
-            delay = delay,
-            contactDamage = contact,
-            phase = 0,
-        )
-        if (delay <= 0f) addEnemyToField(spec) else pendingSpawns.add(spec)
+    /** The plant is on the board: it joins the list the renderer reads and reports itself. */
+    private fun commitEnemy(e: Enemy) {
+        enemies.add(e)
+        events.add(BattleEvent(SimEvent.ENEMY_SPAWNED, e.x, e.y, e.maxHp))
     }
 
     private fun updateBullets(dt: Float) {
@@ -944,7 +1005,89 @@ class BattleSim(
     }
 
     // ---------------------------------------------------------------------
-    // Damage bookkeeping: the 1-HP rule lives here
+    // Hearts: the drop, the fall, the pick-up
+    // ---------------------------------------------------------------------
+
+    /**
+     * A heart is shed where the plant went down and comes to rest on the grass, at the height
+     * Sans walks at. The plants hold rows far above him: a pickup left hanging at the height of
+     * the death is something to look at, not something to walk into.
+     */
+    internal fun spawnHeart(x: Float, y: Float): Pickup {
+        val heart = Pickup(nextId++)
+        val rest = heartRestY()
+        heart.x = x
+        heart.y = y
+        heart.anchorY = maxOf(y, rest)
+        heart.landed = y >= heart.anchorY
+        heart.maxLife = cfg.heartLifetime
+        heart.bobPhase = randomFraction() * 6.2832f
+        pickups.add(heart)
+        events.add(BattleEvent(SimEvent.HEART_DROPPED, x, y, 0f))
+        return heart
+    }
+
+    /** The line a heart rests on: the centre of a Sans standing on the grass, a little lower. */
+    private fun heartRestY(): Float = arena.bottom - cfg.heartRestHeight
+
+    /**
+     * A plant that dies may hand a heart back. The board holds only a couple at a time: a
+     * field littered with pickups would read as a reward for standing still.
+     */
+    private fun maybeDropHeart(e: Enemy) {
+        if (pickups.size >= cfg.maxHeartsOnBoard) return
+        if (randomFloat() >= cfg.heartChanceOf(e.kind)) return
+        spawnHeart(e.x, e.y)
+    }
+
+    private fun updatePickups(dt: Float) {
+        if (pickups.isEmpty()) return
+        val iterator = pickups.iterator()
+        while (iterator.hasNext()) {
+            val heart = iterator.next()
+            heart.life += dt
+            if (heart.life >= heart.maxLife) {
+                iterator.remove()
+                continue
+            }
+            if (heart.landed) {
+                // The bob belongs to the simulation and not to the draw: the pickup test below
+                // and the sprite on screen have to agree about where the heart is.
+                heart.y = heart.anchorY + sin(time * 2.6f + heart.bobPhase) * 2.4f
+            } else {
+                // Still coming down: pulled to its rest line, no bob until it settles, so the
+                // heart lands instead of blinking through the grass.
+                heart.vy += cfg.heartFallAcceleration * dt
+                heart.y += heart.vy * dt
+                if (heart.y >= heart.anchorY) {
+                    heart.y = heart.anchorY
+                    heart.vy = 0f
+                    heart.landed = true
+                    events.add(BattleEvent(SimEvent.HEART_LANDED, heart.x, heart.y, 0f))
+                }
+            }
+            if (!player.alive) continue
+            if (hypot(heart.x - player.x, heart.y - player.y) < heart.radius + player.cfgRadius()) {
+                heal(heart)
+                iterator.remove()
+            }
+        }
+    }
+
+    /**
+     * Walking into a heart is a life kept. The bank has no ceiling - a heart at three hearts full
+     * is worth exactly as much as a heart at one, because the one thing it buys is the hit that
+     * comes later, and the last breath is whatever the bank is down to when it arrives.
+     */
+    private fun heal(heart: Pickup) {
+        player.hearts++
+        heartsPicked++
+        // amount: how many hearts the bank holds now, which is what the pop and the HUD count.
+        events.add(BattleEvent(SimEvent.HEART_PICKED, heart.x, heart.y, player.hearts.toFloat()))
+    }
+
+    // ---------------------------------------------------------------------
+    // Damage bookkeeping: the hearts live here
     // ---------------------------------------------------------------------
 
     private fun onEnemyDamaged(e: Enemy, applied: Float, blue: Boolean, stunned: Boolean) {
@@ -967,19 +1110,26 @@ class BattleSim(
         val multiplier = 1f + (combo - 1) * 0.12f + (wave - 1) * 0.25f
         score += (WaveDirector.scoreFor(e.kind) * multiplier).toLong()
         player.attention = (player.attention + cfg.attentionPerKill).coerceIn(0f, cfg.maxAttention)
-        events.add(BattleEvent(SimEvent.ENEMY_KILLED, e.x, e.y, e.maxHp))
+        events.add(BattleEvent(SimEvent.ENEMY_KILLED, e.x, e.y, e.maxHp, e.kind.ordinal.toFloat()))
         hitStop = 0.07f
-        if (e.isBoss) events.add(BattleEvent(SimEvent.RUN_WON, e.x, e.y, score.toFloat()))
+        maybeDropHeart(e)
+        // extra: which king fell, so the victory toast can name him.
+        if (e.isBoss) events.add(BattleEvent(SimEvent.RUN_WON, e.x, e.y, score.toFloat(), e.kind.ordinal.toFloat()))
     }
 
     /**
-     * The heart of the game design: the first hit never kills, it *empowers*.
-     * The second one ends the run.
+     * The heart of the game design: every hit costs a heart, and the last one does not kill,
+     * it *empowers* - faster, harder, with the gauge topped up. The hit after that ends the
+     * run. Picking a heart up moves the line again, so the boost can be handed back.
      */
     private fun damagePlayer() {
         val p = player
         if (p.isInvulnerable()) return
+        // Whether the boost was already running: only the hit that *arrives* at the last heart
+        // is the last breath, not every one of the hearts the bank holds.
+        val onLastHeartBefore = p.lastBreath
         p.hitsTaken++
+        p.hearts = (p.hearts - 1).coerceAtLeast(0)
         p.hurtAnim = 0.5f
         // Being hit always interrupts whatever Sans was doing.
         p.swingPhase = SwingPhase.NONE
@@ -988,9 +1138,10 @@ class BattleSim(
         p.swingIndex = 0
         p.chainTimer = 0f
         p.swingCooldown = 0.3f
-        events.add(BattleEvent(SimEvent.PLAYER_HIT, p.x, p.y, p.hitsTaken.toFloat()))
+        // amount: the hearts left after this hit, which is what the HUD counts.
+        events.add(BattleEvent(SimEvent.PLAYER_HIT, p.x, p.y, p.hearts.toFloat()))
         hitStop = 0.12f
-        if (p.hitsTaken >= cfg.hitsUntilDeath) {
+        if (p.hearts <= 0) {
             p.alive = false
             p.mode = CombatMode.WHITE
             p.boneInHand = true
@@ -1000,10 +1151,11 @@ class BattleSim(
             bones.clear()
             return
         }
-        p.lastBreath = true
-        p.invulnTimer = cfg.firstHitInvulnerability
-        if (cfg.firstHitRefillAttention) p.attention = cfg.maxAttention
-        events.add(BattleEvent(SimEvent.LAST_BREATH, p.x, p.y, 0f))
+        p.invulnTimer = cfg.hitInvulnerability
+        if (!onLastHeartBefore && p.lastBreath) {
+            if (cfg.lastBreathRefillAttention) p.attention = cfg.maxAttention
+            events.add(BattleEvent(SimEvent.LAST_BREATH, p.x, p.y, 0f))
+        }
     }
 
     /** Exposed for tests: force a hit ignoring the mercy invulnerability. */
@@ -1031,15 +1183,37 @@ class BattleSim(
     private fun checkWaveCleared() {
         if (state != RunState.FIGHTING) return
         if (enemies.isNotEmpty() || pendingSpawns.isNotEmpty()) return
+        clearHostileFire()
         if (!endless && wave >= WaveDirector.FINAL_WAVE) {
             state = RunState.WON
             score += 1500L
-            events.add(BattleEvent(SimEvent.RUN_WON, arena.centerX, arena.centerY, score.toFloat()))
+            events.add(
+                BattleEvent(
+                    SimEvent.RUN_WON, arena.centerX, arena.centerY, score.toFloat(),
+                    WaveDirector.bossFor(wave).ordinal.toFloat(),
+                )
+            )
         } else {
             state = RunState.BREAK
             breakTimer = cfg.waveBreakDuration
             score += 250L + wave * 120L
             events.add(BattleEvent(SimEvent.WAVE_CLEARED, arena.centerX, arena.centerY, wave.toFloat()))
+        }
+    }
+
+    /**
+     * A wave that is over must not keep shooting. A seed whose plant is gone is still a seed the
+     * player has to dodge for nothing, and a spike garden telegraphed under his feet is worse:
+     * it would land after the fight that produced it has been won. Each one is reported so the
+     * presentation can pop it where it hung - the sound of the sweep is the WAVE_CLEAR cue of the
+     * same frame, not one shot per seed.
+     */
+    private fun clearHostileFire() {
+        val iterator = bullets.iterator()
+        while (iterator.hasNext()) {
+            val b = iterator.next()
+            events.add(BattleEvent(SimEvent.BULLET_VANISHED, b.x, b.y, b.kind.ordinal.toFloat()))
+            iterator.remove()
         }
     }
 
@@ -1065,12 +1239,23 @@ class BattleSim(
         }
     }
 
-    /** Boss crosses into its angry half-health form. */
+    /**
+     * A king crosses into his angry half at fifty percent.
+     *
+     * Every king takes his own [Enemy.phase]: it is what the shot set and the sprite read, so a
+     * second king in an endless run has to go angry too or he would fight below his own strength.
+     * The sting and the guaranteed heart are a different matter - they belong to the run, and one
+     * of each is what makes the half-way point of the longest fight there is feel like an event.
+     */
     internal fun enterBossPhaseTwo(boss: Enemy) {
-        if (bossPhaseTwo) return
+        val first = !bossPhaseTwo
         bossPhaseTwo = true
         boss.phase = 1
+        if (!first) return
         events.add(BattleEvent(SimEvent.BOSS_PHASE_TWO, boss.x, boss.y, 0f))
+        // The one guaranteed heart of a run: the king is the longest fight there is, and the
+        // phase that follows is the densest shot on the board. It falls out of him to the grass.
+        spawnHeart(boss.x, boss.y + boss.radius + 10f)
     }
 
     internal fun emitTelegraph(e: Enemy) {

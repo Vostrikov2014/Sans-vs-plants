@@ -248,6 +248,57 @@ object Effects {
         )
     }
 
+    /**
+     * A heart appears on the board: a ring that opens plus a few embers rising. Small and warm,
+     * because it is an offer rather than a threat, and it has to be spotted in the corner of
+     * an eye that is busy watching seeds.
+     */
+    fun heartDrop(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float) {
+        field.spawn(
+            x, y, atlas.region(Art.RING), count = 1,
+            speedMin = 0f, speedMax = 1f, size = 8f, life = 0.4f,
+            color = Palette.RED, growth = 70f, additive = true, drag = 0f,
+        )
+        field.spawn(
+            x, y, atlas.region(Art.SPARK), count = 5,
+            speedMin = 10f, speedMax = 45f, size = 4f, life = 0.45f,
+            color = Palette.RED, additive = true, gravity = -30f, drag = 2.2f,
+        )
+    }
+
+    /**
+     * The heart reaches the grass: a short flatten and a few blades kicked up. Without it a
+     * pickup that fell from a plant high above lands silently, and the eye never learns the row
+     * the hearts now lie in.
+     */
+    fun heartLanded(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float) {
+        field.spawn(
+            x, y, atlas.region(Art.GRASS), count = 4,
+            speedMin = 24f, speedMax = 62f, size = 6f, life = 0.34f,
+            color = Palette.GRASS_LIGHT, gravity = 240f, drag = 1.8f, spin = 240f,
+            directionDegrees = -90f, spreadDegrees = 130f,
+        )
+        field.spawn(
+            x, y, atlas.region(Art.RING), count = 1,
+            speedMin = 0f, speedMax = 1f, size = 9f, life = 0.26f,
+            color = Palette.RED, growth = 60f, additive = true, drag = 0f,
+        )
+    }
+
+    /** Walking a heart in: the sprite torn apart and an open ring. A heart is always a heart. */
+    fun heartPickup(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float) {
+        field.spawn(
+            x, y, atlas.region(Art.HEART), count = 6,
+            speedMin = 30f, speedMax = 95f, size = 6f, life = 0.6f,
+            color = Palette.RED, gravity = -50f, drag = 1.6f, spin = 180f,
+        )
+        field.spawn(
+            x, y, atlas.region(Art.RING), count = 1,
+            speedMin = 0f, speedMax = 1f, size = 10f, life = 0.4f,
+            color = Palette.RED, growth = 150f, additive = true, drag = 0f,
+        )
+    }
+
     /** The skull is fully wound up: a contracting ring reads as "beam incoming". */
     fun blasterCharge(atlas: ArtAtlas, field: ParticleField, x: Float, y: Float) {
         field.spawn(

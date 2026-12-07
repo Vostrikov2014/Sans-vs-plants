@@ -4,6 +4,7 @@ import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
 import com.badlogic.gdx.graphics.g2d.TextureRegion
 import com.badlogic.gdx.math.MathUtils
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
@@ -90,25 +91,31 @@ class Backdrop(private val atlas: ArtAtlas) {
         val ground = viewHeight * 0.86f
         val horizon = ground - viewHeight * 0.26f
 
-        // Sky and sun.
+        // Sky and sun. The disc is anchored by its own centre, so making it smaller does not
+        // drag it up into the corner of the frame the way anchoring the top edge used to.
         b.color = Color.WHITE
         b.draw(atlas.region(Art.SKY), 0f, 0f, viewWidth, ground)
-        val sun = viewHeight * 0.44f
-        b.draw(atlas.region(Art.SUN), viewWidth * 0.76f - sun * 0.5f, viewHeight * 0.10f, sun, sun)
+        val sun = viewHeight * 0.30f
+        val sunX = viewWidth * 0.76f
+        val sunY = viewHeight * 0.32f
+        b.draw(atlas.region(Art.SUN), sunX - sun * 0.5f, sunY - sun * 0.5f, sun, sun)
         tint.set(Palette.WHITE)
         tint.a = 0.32f + 0.05f * sin(time * 0.7f)
         b.color = tint
         val halo = sun * 2.3f
-        b.draw(atlas.region(Art.GLOW_WHITE), viewWidth * 0.76f - halo * 0.5f, viewHeight * 0.10f + sun * 0.5f - halo * 0.5f, halo, halo)
+        b.draw(atlas.region(Art.GLOW_WHITE), sunX - halo * 0.5f, sunY - halo * 0.5f, halo, halo)
 
-        // Clouds, each on its own slow lap around the sky.
+        // Clouds, each on its own slow lap around the sky, each with its own height and density:
+        // the same reason the battle gives every cloud its own squash - one silhouette stamped five
+        // times is a pattern, and a sky is not.
         val cloud = atlas.region(Art.CLOUD)
         for (c in clouds) {
-            val w = viewHeight * 0.40f * c.scale
-            val h = w * (cloud.regionHeight.toFloat() / cloud.regionWidth.toFloat())
+            val w = viewHeight * 0.33f * c.scale
+            val h = w * (cloud.regionHeight.toFloat() / cloud.regionWidth.toFloat()) *
+                (0.82f + 0.3f * abs(sin(c.phase * 1.7f)))
             val wrapped = ((c.nx + time * 0.004f) % 1.2f) * (viewWidth + w * 2f) - w
             tint.set(Palette.WHITE)
-            tint.a = 0.86f
+            tint.a = 0.86f + 0.07f * abs(sin(c.phase * 2.3f))
             b.color = tint
             b.draw(cloud, wrapped, viewHeight * (0.02f + c.phase * 0.028f), w, h)
         }

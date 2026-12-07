@@ -6,10 +6,14 @@ import com.badlogic.gdx.math.MathUtils
 import com.vostrikov.sansvsplants.BuildConfig
 import com.vostrikov.sansvsplants.SansGame
 import com.vostrikov.sansvsplants.audio.AudioEngine
+import com.vostrikov.sansvsplants.core.Enemy
+import com.vostrikov.sansvsplants.core.EnemyKind
 import com.vostrikov.sansvsplants.render.Art
 import com.vostrikov.sansvsplants.render.Backdrop
 import com.vostrikov.sansvsplants.render.Palette
 import com.vostrikov.sansvsplants.render.PixelFont
+import com.vostrikov.sansvsplants.render.PlantMotion
+import com.vostrikov.sansvsplants.render.PlantRigs
 import com.vostrikov.sansvsplants.ui.Loc
 import com.vostrikov.sansvsplants.ui.UiRect
 import kotlin.math.cos
@@ -25,6 +29,14 @@ import kotlin.math.sin
 class TitleScreen(game: SansGame) : BaseScreen(game) {
 
     private val backdrop = Backdrop(atlas)
+
+    /**
+     * The trap of the poster, run through the same clock as the plants that fight, so the first
+     * thing the player sees is a plant that chews. [posterTrap] is a plant on no board: it stands
+     * still, never attacks and never dies, which is exactly the input the clock needs.
+     */
+    private val posterTrap = Enemy(0, EnemyKind.SNAPPER).apply { bobPhase = 2.4f }
+    private val trapMotion = PlantMotion(EnemyKind.SNAPPER, PlantRigs.SNAPPER)
     private lateinit var fightButton: Button
     private lateinit var howToButton: Button
     private lateinit var musicButton: Button
@@ -144,8 +156,17 @@ class TitleScreen(game: SansGame) : BaseScreen(game) {
         // Two smaller plants for depth.
         val sprout = atlas.region(Art.SPROUT)
         batch.draw(sprout, viewWidth * 0.44f, groundY - sprout.regionHeight * 2.2f + sin(time * 1.7f) * 2f, sprout.regionWidth * 2.2f, sprout.regionHeight * 2.2f)
+        // The flytrap is baked in two parts, so the poster has to draw it in two parts too - and is
+        // paid back with the one thing a flat stamp could not give it: a mouth that opens and shuts.
         val snapper = atlas.region(Art.SNAPPER)
-        batch.draw(snapper, viewWidth * 0.96f - snapper.regionWidth * 1.9f, groundY - snapper.regionHeight * 1.9f + cos(time * 1.4f) * 2f, snapper.regionWidth * 1.9f, snapper.regionHeight * 1.9f)
+        val snapperW = snapper.regionWidth * 1.9f
+        val snapperH = snapper.regionHeight * 1.9f
+        trapMotion.update(posterTrap, time, towardPlayerX = -1f)
+        PlantRigs.SNAPPER.draw(
+            batch, snapper, atlas.region(Art.SNAPPER_JAW),
+            viewWidth * 0.96f - snapperW, groundY - snapperH + cos(time * 1.4f) * 2f,
+            snapperW, snapperH, trapMotion.pose,
+        )
 
         // Bones orbiting Sans: his weapon, announced before the fight starts.
         for (index in 0 until 3) {

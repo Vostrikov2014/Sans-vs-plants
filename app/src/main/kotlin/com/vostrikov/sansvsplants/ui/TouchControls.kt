@@ -25,8 +25,9 @@ import kotlin.math.hypot
  * going. THROW is a cooldown ability, so it only fires on the press.
  *
  * JUMP owns the biggest plate in the column and may be held: the simulation cuts a short
- * hop as soon as the finger lifts, so hold length is the jump height. Pushing the stick up
- * does the same thing, which is what makes running and jumping possible with one thumb.
+ * hop as soon as the finger lifts, so hold length is the jump height. It is also the only
+ * way to leave the grass with a touch: the stick walks and never launches him, so a swipe
+ * aimed at a plant cannot turn into an unintended jump.
  * DODGE is a cooldown burst and fires on the press only.
  *
  * The MODE button is not gated on having been hit: it lights up as soon as the
@@ -74,24 +75,59 @@ class TouchControls {
 
     fun resize(width: Float, height: Float) {
         // The board ends where the control column begins; the stick may use all of
-        // it, the buttons are stacked in the column. Its width is a fraction of the
-        // screen, so the column is laid out horizontally in fractions too, while the
-        // logical height is fixed and can be measured in plain units.
+        // it, the buttons are stacked in the column. The logical height is fixed, so the rows
+        // are measured in plain units, while the column itself is a fraction of the screen.
         stickRight = width * ViewLayout.ARENA_RIGHT
         val columnLeft = width * ViewLayout.CONTROLS_LEFT
-        val column = width - columnLeft
 
-        // Six plates have to live in a column that is 240 units tall, so they are paired:
-        // the two actions used constantly (jump, strike) sit at the bottom and are the
-        // biggest, the abilities sit above them in a staggered zig-zag.
-        jumpRect.set(columnLeft + column * 0.25f - 31f, height - 52f - 31f, 62f, 62f)
-        strikeRect.set(columnLeft + column * 0.78f - 27f, height - 44f - 27f, 54f, 54f)
-        dodgeRect.set(columnLeft + column * 0.72f - 24f, height - 114f - 24f, 48f, 48f)
-        throwRect.set(columnLeft + column * 0.22f - 22f, height - 128f - 22f, 44f, 44f)
-        blasterRect.set(columnLeft + column * 0.60f - 21f, height - 172f - 21f, 42f, 42f)
-        // The Russian captions are one letter longer than the English ones, so the
-        // mode plate grew by the two units its label needs.
-        modeRect.set(columnLeft + column * 0.18f - 22f, height - 186f - 22f, 44f, 44f)
+        // Six plates have to live in a column that is a quarter of the screen and not nearly a
+        // third of it, so they are no longer spread over fractions of the column: every plate is
+        // pinned to the edge of its own slot - the left slot to the column edge, the right slot to
+        // the screen edge - and only the rows are placed in plain units, because the height is
+        // fixed. That is what lets the board take the space back without touching the comfort:
+        // the plates keep their diameter, their distance from where the thumb rests, and the seam
+        // between their hit zones, which is exactly what ControlLayoutTest measures.
+        val left = columnLeft + PLATE_INSET
+        val right = width - PLATE_INSET
+
+        // The two actions used constantly sit at the bottom and are the biggest plates; the
+        // abilities are paired above them in a staggered zig-zag, the left slot a row lower than
+        // the right so that the two columns read as separate ladders for the two hands. The ladder
+        // stops below the HUD score block, which is drawn over the top of the same column: the
+        // plates start where the last line of that block ends, so no number ever sits on a button.
+        plate(jumpRect, left + PLATE_JUMP * 0.5f, height - 64f, PLATE_JUMP)
+        plate(strikeRect, right - PLATE_STRIKE * 0.5f, height - 38f, PLATE_STRIKE)
+        plate(throwRect, left + PLATE_THROW * 0.5f, height - 117f, PLATE_THROW)
+        plate(dodgeRect, right - PLATE_DODGE * 0.5f, height - 100f, PLATE_DODGE)
+        plate(modeRect, left + PLATE_MODE * 0.5f, height - 162f, PLATE_MODE)
+        plate(blasterRect, right - PLATE_BLASTER * 0.5f, height - 162f, PLATE_BLASTER)
+    }
+
+    /** A round plate, stored as the square its ring and glow are drawn in. */
+    private fun plate(rect: UiRect, cx: Float, cy: Float, size: Float) {
+        rect.set(cx - size * 0.5f, cy - size * 0.5f, size, size)
+    }
+
+    /**
+     * The six plates and their finger margins, handed to the layout test. The hit zones are what
+     * the player actually feels, so they are the thing worth pinning down by number rather than by
+     * looking at a screenshot.
+     */
+    internal fun platesForTest(): List<Plate> = listOf(
+        Plate("jump", jumpRect, 8f),
+        Plate("strike", strikeRect, 8f),
+        Plate("dodge", dodgeRect, 9f),
+        Plate("throw", throwRect, 9f),
+        Plate("blaster", blasterRect, 9f),
+        Plate("mode", modeRect, 9f),
+    )
+
+    /** One plate of the column: its square and the margin the touch test adds to it. */
+    internal class Plate(val name: String, val rect: UiRect, val fingerMargin: Float) {
+        val centerX: Float get() = rect.centerX
+        val centerY: Float get() = rect.centerY
+        val radius: Float get() = rect.width * 0.5f
+        val hit: UiRect get() = rect.inflatedBy(fingerMargin)
     }
 
     fun touchDown(pointer: Int, x: Float, y: Float): Boolean {
@@ -187,15 +223,13 @@ class TouchControls {
     fun applyTo(input: BattleInput) {
         val stickInUse = moveX != 0f || moveY != 0f
         input.moveX = if (stickInUse) moveX else keyX
-        // There is no vertical axis to hand over any more: Sans walks on grass. Pushing the
-        // stick up (y is down in this space) is read as the same request as the jump plate,
-        // so a hop can be steered with one thumb.
-        val stickUp = stickInUse && moveY <= JUMP_FROM_STICK
-        val keyUp = keyY <= JUMP_FROM_STICK
-        input.wantJump = tapJump || holdingJump || stickUp || keyUp
-        // Releasing early must shorten the rise, so this stays true for as long as any of
-        // the three ways of asking for a jump is still held down.
-        input.jumpHeld = holdingJump || stickUp || keyUp
+        // There is no vertical axis to hand over any more: Sans walks on grass, and the stick
+        // stays a walking control. Only the jump plate - or the keys the screen writes in
+        // itself - asks for a hop.
+        input.wantJump = tapJump || holdingJump
+        // Releasing early must shorten the rise, so this stays true for as long as the plate
+        // is held down.
+        input.jumpHeld = holdingJump
         input.wantDodge = tapDodge
         input.wantSwing = tapSwing || holdingSwing
         input.wantThrow = tapThrow
@@ -203,13 +237,11 @@ class TouchControls {
         input.wantModeToggle = tapMode
     }
 
-    /** Keyboard/gamepad axis kept separate so a finger always wins. */
+    /** Keyboard axis kept separate so a finger always wins; only the horizontal one is read. */
     private var keyX = 0f
-    private var keyY = 0f
 
-    fun setKeyboardAxis(x: Float, y: Float) {
+    fun setKeyboardAxis(x: Float) {
         keyX = x.coerceIn(-1f, 1f)
-        keyY = y.coerceIn(-1f, 1f)
     }
 
     /** Called by the screen after [applyTo] so taps last exactly one step. */
@@ -360,8 +392,23 @@ class TouchControls {
         private const val STICK_RANGE = 26f
         private const val BUTTON_PIXEL = 1.4f
 
-        /** How far the stick has to be pushed up (y is down) to count as a jump request. */
-        private const val JUMP_FROM_STICK = -0.6f
+        /**
+         * Plate diameters in logical units. The column gave a fifth of its width to the board, so
+         * every plate lost two units on the way - on a 2400x1080 phone the biggest of them is still
+         * 261 physical pixels across, about 16 mm under the thumb, and the smallest is 189 px,
+         * 11.6 mm, which is the floor this layout is willing to sit on. No plate is narrower than
+         * its own caption plus the ring drawn around it, and `ControlLayoutTest` holds it there.
+         */
+        private const val PLATE_JUMP = 58f
+        private const val PLATE_STRIKE = 50f
+        private const val PLATE_DODGE = 48f
+        private const val PLATE_THROW = 42f
+        private const val PLATE_BLASTER = 42f
+        private const val PLATE_MODE = 42f
+
+        /** How far a plate sits from the edge of the column it is pinned to. */
+        private const val PLATE_INSET = 4f
+
         private val COLOR_STICK = Color(0.75f, 0.85f, 1f, 1f)
         private val COLOR_KNOB = Color(0.85f, 0.95f, 1f, 0.8f)
         private val COLOR_STRIKE = Color(1f, 0.86f, 0.35f, 1f)

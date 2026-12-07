@@ -7,13 +7,14 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
 /**
- * The core promise of the game: one soul, the first hit empowers instead of
- * killing, the second one ends the run.
+ * The core promise of the game: three hearts, every hit costs one, and the last one
+ * empowers instead of killing. A heart picked up moves that line again - see
+ * [HeartDropTest] for the way back.
  */
 class LastBreathRuleTest {
 
     @Test
-    @DisplayName("the first hit never kills")
+    @DisplayName("a hit takes one heart and cannot be fatal while another is left")
     fun firstHitLeavesSansAlive() {
         val sim = testSim()
         sim.start()
@@ -23,59 +24,88 @@ class LastBreathRuleTest {
         sim.forcePlayerHitForTest()
         rec.step(1)
 
-        assertTrue(sim.player.alive, "the first hit must not be fatal")
-        assertTrue(sim.player.lastBreath)
+        assertTrue(sim.player.alive, "with three hearts the first hit must not be fatal")
+        assertEquals(2, sim.player.hearts)
         assertEquals(1, sim.player.hitsTaken)
         assertEquals(RunState.FIGHTING, sim.state)
+        assertFalse(sim.player.lastBreath, "two hearts left is not the last breath")
         assertTrue(rec.happened(SimEvent.PLAYER_HIT))
-        assertTrue(rec.happened(SimEvent.LAST_BREATH), "the last-breath song is triggered by this event")
+        assertEquals(0, rec.occurrences(SimEvent.LAST_BREATH), "the boost belongs to the last heart alone")
         assertEquals(0, rec.occurrences(SimEvent.PLAYER_DIED))
     }
 
     @Test
-    @DisplayName("the first hit makes Sans faster, harder and fully charged")
-    fun firstHitEmpowers() {
+    @DisplayName("the hit that leaves one heart makes Sans faster, harder and fully charged")
+    fun lastHeartEmpowers() {
         val cfg = testConfig()
         val sim = testSim(cfg)
         sim.start()
         sim.player.attention = 0f
+        sim.player.hearts = 2
         val speedBefore = sim.player.currentSpeed()
         val damageBefore = sim.player.damageMultiplier()
-
-        sim.forcePlayerHitForTest()
-
-        assertTrue(sim.player.currentSpeed() > speedBefore, "dodging must get easier after the hit")
-        assertEquals(cfg.playerSpeed * cfg.firstHitSpeedBonus, sim.player.currentSpeed(), 0.001f)
-        assertEquals(cfg.firstHitDamageBonus, sim.player.damageMultiplier(), 0.001f)
-        assertTrue(sim.player.damageMultiplier() > damageBefore)
-        if (cfg.firstHitRefillAttention) {
-            assertEquals(cfg.maxAttention, sim.player.attention, 0.001f, "the blue form is paid back once")
-        }
-        assertEquals(cfg.firstHitInvulnerability, sim.player.invulnTimer, 0.001f)
-        assertTrue(sim.player.isInvulnerable())
-    }
-
-    @Test
-    @DisplayName("the second hit ends the run")
-    fun secondHitKills() {
-        val sim = testSim()
-        sim.start()
         val rec = Recorder(sim)
 
         sim.forcePlayerHitForTest()
         rec.step(1)
-        rec.reset()
 
-        // The mercy window is what protects Sans; once it is gone he is fragile again.
-        sim.player.invulnTimer = 0f
+        assertEquals(1, sim.player.hearts)
+        assertTrue(sim.player.lastBreath)
+        assertTrue(sim.player.currentSpeed() > speedBefore, "dodging must get easier after the hit")
+        assertEquals(cfg.playerSpeed * cfg.lastBreathSpeedBonus, sim.player.currentSpeed(), 0.001f)
+        assertEquals(cfg.lastBreathDamageBonus, sim.player.damageMultiplier(), 0.001f)
+        assertTrue(sim.player.damageMultiplier() > damageBefore)
+        if (cfg.lastBreathRefillAttention) {
+            assertEquals(cfg.maxAttention, sim.player.attention, 0.001f, "the blue form is paid back once")
+        }
+        assertEquals(cfg.hitInvulnerability, sim.player.invulnTimer, 0.001f)
+        assertTrue(sim.player.isInvulnerable())
+        assertTrue(rec.happened(SimEvent.LAST_BREATH), "the last-breath song is triggered by this event")
+    }
+
+    @Test
+    @DisplayName("the hit that takes the last heart ends the run")
+    fun lastHeartKills() {
+        val sim = testSim()
+        sim.start()
+        sim.player.hearts = 1
+        val rec = Recorder(sim)
+
         sim.forcePlayerHitForTest()
         rec.step(1)
 
-        assertEquals(2, sim.player.hitsTaken)
+        assertEquals(1, sim.player.hitsTaken)
+        assertEquals(0, sim.player.hearts)
         assertFalse(sim.player.alive)
+        assertFalse(sim.player.lastBreath, "the boost does not outlive the soul it belongs to")
         assertEquals(CombatMode.WHITE, sim.player.mode, "death drops the blue form")
         assertEquals(RunState.LOST, sim.state)
         assertTrue(rec.happened(SimEvent.PLAYER_DIED))
+    }
+
+    @Test
+    @DisplayName("every hit opens a mercy window, not only the first one")
+    fun mercyWindowFollowsEachHit() {
+        val sim = testSim()
+        sim.start()
+        val enemy = sim.spawnOne(EnemyKind.SNAPPER, hp = 1000f, contactDamage = 1)
+        sim.player.x = RIG_PLAYER_X
+        sim.player.y = RIG_PLAYER_Y
+        sim.freeze(enemy, sim.player.x, sim.player.y, hp = 1000f)
+        val rec = Recorder(sim)
+
+        rec.step(1)
+        assertEquals(2, sim.player.hearts)
+        // The window is what stops a single body check from eating all three hearts at once:
+        // without it the spare hearts would be worth nothing against a plant standing on him.
+        rec.step(30)
+        assertEquals(2, sim.player.hearts, "half a second later the window is still open")
+        assertTrue(sim.player.invulnTimer > 1f)
+
+        sim.player.invulnTimer = 0f
+        rec.step(1)
+        assertEquals(1, sim.player.hearts)
+        assertTrue(sim.player.invulnTimer > 1f, "and the second hit opens a window of its own")
     }
 
     @Test
@@ -102,8 +132,8 @@ class LastBreathRuleTest {
     }
 
     @Test
-    @DisplayName("a body check triggers the last breath, a second one kills")
-    fun contactDamageFollowsTheTwoHitRule() {
+    @DisplayName("a body check drains one heart at a time, three of them kill")
+    fun contactDamageFollowsTheHeartRule() {
         val sim = testSim()
         sim.start()
         val enemy = sim.spawnOne(EnemyKind.SNAPPER, hp = 1000f, contactDamage = 1)
@@ -114,15 +144,23 @@ class LastBreathRuleTest {
 
         rec.step(1)
         assertEquals(1, sim.player.hitsTaken)
-        assertTrue(rec.happened(SimEvent.LAST_BREATH))
+        assertEquals(2, sim.player.hearts)
         assertTrue(sim.player.alive)
+        assertEquals(0, rec.occurrences(SimEvent.LAST_BREATH))
 
         // The enemy stays parked on top of Sans, so the next hit lands as soon as the
-        // mercy window closes; a few extra frames cover the freeze frame of the first hit.
+        // mercy window closes; a few extra frames cover the freeze frame of the hit.
         sim.player.invulnTimer = 0f
         rec.reset()
         rec.step(20)
-        assertEquals(2, sim.player.hitsTaken)
+        assertEquals(1, sim.player.hearts, "the second contact is what brings the last breath on")
+        assertTrue(sim.player.lastBreath)
+        assertTrue(rec.happened(SimEvent.LAST_BREATH))
+
+        sim.player.invulnTimer = 0f
+        rec.reset()
+        rec.step(20)
+        assertEquals(0, sim.player.hearts)
         assertFalse(sim.player.alive)
         assertEquals(RunState.LOST, sim.state)
         assertTrue(rec.happened(SimEvent.PLAYER_DIED))
@@ -139,8 +177,7 @@ class LastBreathRuleTest {
         // ConcurrentModificationException out of the render thread.
         sim.spawnBullet(BulletKind.SEED, sim.player.x, sim.player.y, 0f, 0f, 6f, 0f, 5f)
         sim.spawnBullet(BulletKind.SEED, sim.player.x, sim.player.y, 0f, 0f, 6f, 0f, 5f)
-        sim.player.hitsTaken = 1
-        sim.player.lastBreath = true
+        sim.player.hearts = 1
         sim.player.invulnTimer = 0f
 
         sim.update(1f / 60f)
@@ -156,10 +193,11 @@ class LastBreathRuleTest {
         val sim = testSim()
         sim.start()
         sim.player.invulnTimer = 0f
-        sim.forcePlayerHitForTest()
-        sim.forcePlayerHitForTest()
+        // Everything the bank holds goes out: how many hearts that is depends on the run, not
+        // on a ceiling the rule had to be written around.
+        repeat(sim.player.hearts) { sim.forcePlayerHitForTest() }
         val rec = Recorder(sim)
-        // The two fatal hits themselves are already queued; only what happens after
+        // The fatal hits themselves are already queued; only what happens after
         // the death matters here.
         rec.reset()
 
